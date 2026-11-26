@@ -1,0 +1,29 @@
+# Python / local virtualenv (created in repo root)
+bin/
+include/
+lib/
+lib64/
+pyvenv.cfg
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+
+# Django & local environment
+db.sqlite3
+db.sqlite3-journal
+staticfiles/
+media/
+.env
+.env.*
+!.env.example
+
+# Vercel
+.vercel/
+
+# OS / Editor / Logs
+.DS_Store
+*.log
+.vscode/
+.idea/

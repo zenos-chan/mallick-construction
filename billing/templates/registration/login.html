@@ -1,0 +1,76 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign In — Mallick Construction Billing</title>
+  <link rel="stylesheet" href="{% static 'billing/styles.css' %}">
+  <style>
+    body {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      padding: 20px;
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 420px;
+      background: #fff;
+      border-radius: 12px;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.35);
+      overflow: hidden;
+    }
+    .auth-head {
+      background: #0f172a;
+      color: #fff;
+      padding: 22px 24px;
+      border-bottom: 3px solid var(--accent);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .auth-body { padding: 24px; }
+  </style>
+</head>
+<body>
+  <div class="auth-card">
+    <div class="auth-head">
+      <span class="brand-badge" style="width: 38px; height: 38px; font-size: 15px;">MC</span>
+      <div>
+        <div style="font-weight: 800; font-size: 16px;">MALLICK CONSTRUCTION</div>
+        <div style="font-size: 12px; color: #94a3b8;">R.A. Billing System • Secure Login</div>
+      </div>
+    </div>
+    <div class="auth-body">
+      {% if form.errors %}
+        <div class="alert alert-error" style="margin-bottom: 14px;">
+          Invalid username or password. Please try again.
+        </div>
+      {% endif %}
+      {% if next %}
+        <div class="alert alert-info" style="margin-bottom: 14px; font-size: 12px;">
+          Please sign in to access Mallick Construction billing records.
+        </div>
+      {% endif %}
+
+      <form method="post">
+        {% csrf_token %}
+        {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+        <div class="form-group" style="margin-bottom: 14px;">
+          <label for="id_username">Username</label>
+          <input type="text" name="username" id="id_username" autofocus required autocomplete="username">
+        </div>
+        <div class="form-group" style="margin-bottom: 18px;">
+          <label for="id_password">Password</label>
+          <input type="password" name="password" id="id_password" required autocomplete="current-password">
+        </div>
+        <button type="submit" class="btn btn-accent" style="width: 100%; padding: 10px 14px; font-size: 14px;">
+          Sign In
+        </button>
+      </form>
+    </div>
+  </div>
+</body>
+</html>

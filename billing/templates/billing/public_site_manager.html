@@ -1,0 +1,212 @@
+{% extends "billing/base.html" %}
+
+{% block title %}Website &amp; Client Inquiries — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="flex-row justify-between" style="margin-bottom: 18px;">
+  <div>
+    <h1 style="margin: 0; font-size: 22px;">Public Client Website &amp; Inquiries</h1>
+    <p class="text-muted" style="margin: 3px 0 0;">
+      Manage quote requests, featured work experience projects, and client reviews shown on the public homepage.
+    </p>
+  </div>
+  <div class="flex-row">
+    <a href="{% url 'billing:company_settings' %}" class="btn btn-sm">Edit Company Bio &amp; Contact</a>
+    <a href="{% url 'billing:public_home' %}" class="btn btn-accent btn-sm" target="_blank">Open Client Website ↗</a>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">
+      Client Quote Inquiries ({{ inquiries|length }})
+      {% if new_inquiries_count %}
+        <span class="pill" style="background: #fef3c7; color: #92400e;">{{ new_inquiries_count }} New</span>
+      {% endif %}
+    </h2>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Client</th>
+          <th>Phone / Email</th>
+          <th>Project &amp; Location</th>
+          <th>Requirements</th>
+          <th>Status</th>
+          <th>Del</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for inq in inquiries %}
+          <tr>
+            <td class="text-center" style="white-space: nowrap;">{{ inq.created_at|date:"d-m-Y H:i" }}</td>
+            <td>
+              <strong>{{ inq.name }}</strong>
+              {% if inq.company_name %}<div class="text-muted" style="font-size: 12px;">{{ inq.company_name }}</div>{% endif %}
+            </td>
+            <td>
+              <div><a href="tel:{{ inq.phone }}" style="color: var(--primary); font-weight: 600;">{{ inq.phone }}</a></div>
+              {% if inq.email %}<div class="text-muted" style="font-size: 12px;">{{ inq.email }}</div>{% endif %}
+            </td>
+            <td>
+              <div><strong>{{ inq.project_type|default:"General Inquiry" }}</strong></div>
+              <div class="text-muted" style="font-size: 12px;">
+                {{ inq.location|default:"—" }}{% if inq.estimated_area %} • {{ inq.estimated_area }}{% endif %}
+              </div>
+            </td>
+            <td style="max-width: 300px;">{{ inq.message }}</td>
+            <td>
+              <form method="post" action="{% url 'billing:inquiry_update_status' inq.id %}" style="margin: 0;">
+                {% csrf_token %}
+                <select name="status" class="cell-select" onchange="this.form.submit()">
+                  {% for val, label in status_choices %}
+                    <option value="{{ val }}" {% if inq.status == val %}selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </form>
+            </td>
+            <td class="text-center">
+              <form method="post" action="{% url 'billing:inquiry_delete' inq.id %}" style="margin: 0;" onsubmit="return confirm('Delete inquiry from {{ inq.name|escapejs }}?');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-danger btn-xs">×</button>
+              </form>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="7" class="text-center text-muted" style="padding: 24px;">
+              No client quote inquiries yet. Visitors can submit inquiries from the public landing page.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">Work Experience / Featured Projects ({{ projects|length }})</h2>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th>Order</th>
+          <th>Title</th>
+          <th>Client &amp; Location</th>
+          <th>Category</th>
+          <th>Scope &amp; Year</th>
+          <th>Featured</th>
+          <th>Del</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in projects %}
+          <tr>
+            <td class="text-center">{{ p.display_order }}</td>
+            <td>
+              <strong>{{ p.title }}</strong>
+              <div class="text-muted" style="font-size: 12px;">{{ p.summary|truncatechars:110 }}</div>
+            </td>
+            <td>
+              <div>{{ p.client_name|default:"—" }}</div>
+              <div class="text-muted" style="font-size: 12px;">{{ p.location|default:"—" }}</div>
+            </td>
+            <td class="text-center"><span class="pill">{{ p.get_category_display }}</span></td>
+            <td>
+              <div>{{ p.area_or_scope|default:"—" }}</div>
+              <div class="text-muted" style="font-size: 12px;">{{ p.completion_year }}</div>
+            </td>
+            <td class="text-center">{% if p.is_featured %}Yes{% else %}Hidden{% endif %}</td>
+            <td class="text-center">
+              <form method="post" action="{% url 'billing:showcase_project_delete' p.id %}" style="margin: 0;" onsubmit="return confirm('Remove project {{ p.title|escapejs }}?');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-danger btn-xs">×</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <form method="post" action="{% url 'billing:showcase_project_add' %}" class="card-body" style="border-top: 1px solid var(--border-light); background: var(--surface-alt);">
+    {% csrf_token %}
+    <h3 style="margin: 0 0 12px; font-size: 14px;">+ Add Featured Project to Client Website</h3>
+    <div class="form-grid">
+      {% for field in project_form %}
+        <div class="form-group" {% if field.name == 'summary' %}style="grid-column: 1 / -1;"{% endif %}>
+          {% if field.name == 'is_featured' %}
+            <label style="display: flex; align-items: center; gap: 6px; margin-top: 20px;">{{ field }} {{ field.label }}</label>
+          {% else %}
+            <label>{{ field.label }}</label>
+            {{ field }}
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+    <button type="submit" class="btn btn-accent btn-sm" style="margin-top: 12px;">Add Featured Project</button>
+  </form>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">Customer Reviews ({{ reviews|length }})</h2>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th>Order</th>
+          <th>Client</th>
+          <th>Project</th>
+          <th>Rating</th>
+          <th>Review Quote</th>
+          <th>Published</th>
+          <th>Del</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in reviews %}
+          <tr>
+            <td class="text-center">{{ r.display_order }}</td>
+            <td>
+              <strong>{{ r.client_name }}</strong>
+              <div class="text-muted" style="font-size: 12px;">{{ r.company_or_role }}</div>
+            </td>
+            <td>{{ r.project_name|default:"—" }}</td>
+            <td class="text-center">{{ r.rating }} ★</td>
+            <td style="max-width: 360px;">“{{ r.quote }}”</td>
+            <td class="text-center">{% if r.is_published %}Yes{% else %}Hidden{% endif %}</td>
+            <td class="text-center">
+              <form method="post" action="{% url 'billing:client_review_delete' r.id %}" style="margin: 0;" onsubmit="return confirm('Remove review from {{ r.client_name|escapejs }}?');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-danger btn-xs">×</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <form method="post" action="{% url 'billing:client_review_add' %}" class="card-body" style="border-top: 1px solid var(--border-light); background: var(--surface-alt);">
+    {% csrf_token %}
+    <h3 style="margin: 0 0 12px; font-size: 14px;">+ Add Client Review</h3>
+    <div class="form-grid">
+      {% for field in review_form %}
+        <div class="form-group" {% if field.name == 'quote' %}style="grid-column: 1 / -1;"{% endif %}>
+          {% if field.name == 'is_published' %}
+            <label style="display: flex; align-items: center; gap: 6px; margin-top: 20px;">{{ field }} {{ field.label }}</label>
+          {% else %}
+            <label>{{ field.label }}</label>
+            {{ field }}
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+    <button type="submit" class="btn btn-accent btn-sm" style="margin-top: 12px;">Add Client Review</button>
+  </form>
+</div>
+{% endblock %}

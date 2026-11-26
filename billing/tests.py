@@ -1,0 +1,589 @@
+import io
+import json
+from decimal import Decimal
+from pathlib import Path
+
+import openpyxl
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase
+from django.urls import reverse
+
+from .excel_io import export_bill_to_workbook, import_bill_from_workbook
+from .models import (
+    AbstractItem,
+    Bill,
+    ClientInquiry,
+    ClientReview,
+    MeasurementRow,
+    MeasurementSection,
+    ShowcaseProject,
+    SteelRow,
+    SteelSection,
+    WorkSite,
+    parse_calc_nos,
+)
+
+
+class BillingTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        User = get_user_model()
+        self.user = User.objects.create_user(username='engineer', password='StrongPassword123!')
+        self.client.force_login(self.user)
+        self.ref_path = Path(settings.BASE_DIR) / 'AQ_RA_2.xlsx'
+
+    def test_parse_calc_nos(self):
+        self.assertEqual(parse_calc_nos('16x10'), Decimal('160'))
+        self.assertEqual(parse_calc_nos('10X17'), Decimal('170'))
+        self.assertEqual(parse_calc_nos('37*6'), Decimal('222'))
+        self.assertEqual(parse_calc_nos('10+5'), Decimal('15'))
+        self.assertIsNone(parse_calc_nos('invalid'))
+
+    def test_import_reference_excel_exact_totals(self):
+        with self.ref_path.open('rb') as f:
+            bill = import_bill_from_workbook(f)
+
+        self.assertEqual(bill.client_name, 'Aquaplast')
+        self.assertEqual(bill.building_name, 'Building-C76')
+        self.assertEqual(bill.bill_number, 'R.A Bill No.2')
+        self.assertAlmostEqual(float(bill.subtotal_amount), 735716.475, places=3)
+        self.assertAlmostEqual(float(bill.sgst_amount), 66214.48275, places=3)
+        self.assertAlmostEqual(float(bill.cgst_amount), 66214.48275, places=3)
+        self.assertAlmostEqual(float(bill.grand_total), 868145.4405, places=3)
+
+        m_sections = list(bill.measurement_sections.all())
+        self.assertEqual(len(m_sections), 3)
+        self.assertAlmostEqual(float(m_sections[0].total_quantity), 1431.84821, places=4)
+        self.assertAlmostEqual(float(m_sections[1].total_quantity), 133.8888, places=4)
+        self.assertAlmostEqual(float(m_sections[2].total_quantity), 1549.207175, places=4)
+
+        s_sections = list(bill.steel_sections.all())
+        self.assertEqual(len(s_sections), 2)
+        self.assertAlmostEqual(float(s_sections[0].total_weight), 3064.9958, places=3)
+        self.assertAlmostEqual(float(s_sections[1].total_weight), 25283.4482, places=3)
+
+    def test_export_workbook_formulas_and_structure(self):
+        with self.ref_path.open('rb') as f:
+            bill = import_bill_from_workbook(f)
+
+        # Add a linked measurement abstract item to verify cross-sheet formula generation
+        m_sec = bill.measurement_sections.first()
+        AbstractItem.objects.create(
+            bill=bill,
+            serial_no='4',
+            description='Linked Item',
+            unit='Sq.ft',
+            source_type=AbstractItem.SOURCE_MEASUREMENT,
+            measurement_section=m_sec,
+            round_quantity=True,
+            rate=Decimal('100.00'),
+            order=4,
+        )
+
+        wb = export_bill_to_workbook(bill)
+        self.assertEqual(wb.sheetnames, ['ABSTRACT', 'MEASUREMENT', 'SARIYA'])
+
+        ws_abs = wb['ABSTRACT']
+        self.assertIn('MALLICK CONSTRUCTION', ws_abs['B2'].value)
+        self.assertEqual(ws_abs['G10'].value, '=E10*F10')
+        self.assertEqual(ws_abs['E13'].value, '=ROUND(MEASUREMENT!H14, 2)')
+        self.assertEqual(ws_abs['F10'].number_format, '"₹" #,##,##0.00')
+        self.assertEqual(ws_abs['G10'].number_format, '"₹" #,##,##0.00')
+        self.assertEqual(ws_abs['E10'].number_format, '#,##,##0.00')
+
+        ws_meas = wb['MEASUREMENT']
+        self.assertEqual(ws_meas['H11'].value, '=PRODUCT(C11:G11)')
+        self.assertEqual(ws_meas['H14'].value, '=SUM(H11:H13)')
+        self.assertEqual(ws_meas['H11'].number_format, '#,##,##0.00;[Red]-#,##,##0.00')
+
+        ws_sar = wb['SARIYA']
+        self.assertEqual(ws_sar['H7'].value, '=F7*G7')
+        self.assertEqual(ws_sar['N7'].value, '=IF(C7=25,H7,0)*3.858')
+        self.assertEqual(ws_sar['C7'].number_format, '0" mm"')
+        self.assertEqual(ws_sar['N7'].number_format, '#,##,##0.00;-#,##,##0.00;"-"')
+
+        # Verify Excel page setup: Portrait A4 for Abstract/Measurement, Landscape A4 for Sariya
+        self.assertEqual(ws_abs.page_setup.orientation, ws_abs.ORIENTATION_PORTRAIT)
+        self.assertEqual(int(ws_abs.page_setup.paperSize), int(ws_abs.PAPERSIZE_A4))
+        self.assertEqual(ws_meas.page_setup.orientation, ws_meas.ORIENTATION_PORTRAIT)
+        self.assertEqual(ws_sar.page_setup.orientation, ws_sar.ORIENTATION_LANDSCAPE)
+        self.assertEqual(int(ws_sar.page_setup.paperSize), int(ws_sar.PAPERSIZE_A4))
+
+        # Verify Letterpad (Letter) Excel export option
+        wb_letter = export_bill_to_workbook(bill, paper_size='letter')
+        self.assertEqual(int(wb_letter['SARIYA'].page_setup.paperSize), int(wb_letter['SARIYA'].PAPERSIZE_LETTER))
+        self.assertEqual(wb_letter['SARIYA'].page_setup.orientation, wb_letter['SARIYA'].ORIENTATION_LANDSCAPE)
+
+        # Verify Print view landscape & A4 / Letterpad rendering
+        p_sariya = self.client.get(reverse('billing:bill_print', args=[bill.id]) + '?sheets=sariya&paper=a4')
+        self.assertEqual(p_sariya.status_code, 200)
+        self.assertContains(p_sariya, 'size: A4 landscape;')
+        p_letter = self.client.get(reverse('billing:bill_print', args=[bill.id]) + '?sheets=all&paper=letter&letterpad=1')
+        self.assertEqual(p_letter.status_code, 200)
+        self.assertContains(p_letter, 'size: letter portrait;')
+        self.assertContains(p_letter, 'size: letter landscape;')
+
+        # Save to bytes and ensure openpyxl reloads cleanly
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        wb2 = openpyxl.load_workbook(buf)
+        self.assertEqual(wb2.sheetnames, ['ABSTRACT', 'MEASUREMENT', 'SARIYA'])
+
+    def test_views_and_inline_ajax_workflow(self):
+        # Create bill via POST
+        resp = self.client.post(reverse('billing:bill_create'), {
+            'client_name': 'Apex Infra',
+            'building_name': 'Tower A',
+            'bill_number': 'R.A Bill No.1',
+            'bill_date': '2026-11-25',
+            'sgst_rate': '9.00',
+            'cgst_rate': '9.00',
+            'contractor_name': 'MALLICK CONSTRUCTION',
+            'contractor_tagline': 'Engineer & Contractor',
+            'contractor_address': 'Raipur',
+            'contractor_phone': '8085407804',
+            'contractor_email': 'test@example.com',
+        })
+        self.assertEqual(resp.status_code, 302)
+        bill = Bill.objects.get(client_name='Apex Infra')
+
+        # Dashboard & detail & print & export
+        self.assertEqual(self.client.get(reverse('billing:dashboard')).status_code, 200)
+        self.assertEqual(self.client.get(reverse('billing:bill_detail', args=[bill.id])).status_code, 200)
+        self.assertEqual(self.client.get(reverse('billing:bill_print', args=[bill.id])).status_code, 200)
+
+        # Add Measurement section + deduction row via AJAX
+        self.client.post(reverse('billing:measurement_section_add', args=[bill.id]), {'title': 'Ground Slab'})
+        sec = bill.measurement_sections.first()
+        row = sec.rows.first()
+        resp = self.client.post(
+            reverse('billing:measurement_row_update', args=[row.id]),
+            data=json.dumps({'length': '20', 'breadth': '10', 'nos_1': '1', 'nos_2': '1'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()['section_total'], '200.00')
+
+        # Add cutout deduction
+        resp = self.client.post(
+            reverse('billing:measurement_row_add', args=[sec.id]),
+            data=json.dumps({'particulars': 'Cutout', 'nos_1': '-1', 'nos_2': '1', 'length': '5', 'breadth': '4'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp.json()['section_total'], '180.00')
+
+        # Send measurement section to Abstract
+        self.client.post(reverse('billing:measurement_section_send_to_abstract', args=[sec.id]))
+        abs_item = bill.abstract_items.first()
+        self.assertEqual(abs_item.quantity, Decimal('180.00'))
+
+        # Update rate via AJAX
+        resp = self.client.post(
+            reverse('billing:abstract_item_update', args=[abs_item.id]),
+            data=json.dumps({'rate': '250'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp.json()['item']['amount'], '45000.00')
+        self.assertEqual(resp.json()['summary']['grand_total'], '53100.00')
+
+        # Add Steel section & bar row with calc_nos='10x4'
+        self.client.post(reverse('billing:steel_section_add', args=[bill.id]), {'title': 'Footing Steel'})
+        ssec = bill.steel_sections.first()
+        resp = self.client.post(
+            reverse('billing:steel_row_add', args=[ssec.id]),
+            data=json.dumps({'description': 'Main Bar', 'diameter': '12', 'calc_nos': '10x4', 'cutting_length': '2.5'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp.json()['row']['total_cutting_length'], '100.00')
+        self.assertEqual(resp.json()['section_total'], '89.00')
+
+        # Export Excel response
+        xlsx_resp = self.client.get(reverse('billing:bill_export_excel', args=[bill.id]))
+        self.assertEqual(xlsx_resp.status_code, 200)
+        self.assertIn('spreadsheetml', xlsx_resp['Content-Type'])
+
+        # Duplicate bill -> dynamic next RA number in same work site & current year
+        self.client.post(reverse('billing:bill_duplicate', args=[bill.id]))
+        dup = Bill.objects.filter(client_name='Apex Infra').exclude(id=bill.id).get()
+        self.assertEqual(dup.work_site_id, bill.work_site_id)
+        self.assertIn('/RA-02', dup.bill_number)
+
+    def test_work_site_organization_workflow(self):
+        import datetime
+
+        # Create a work site via view
+        resp = self.client.post(reverse('billing:work_site_create'), {
+            'name': 'Raipur Warehouse Phase 2',
+            'site_code': 'RW-02',
+            'client_name': 'Surya Logistics',
+            'location': 'Mana Camp, Raipur',
+            'status': WorkSite.STATUS_ACTIVE,
+            'default_sgst_rate': '9.00',
+            'default_cgst_rate': '9.00',
+            'notes': 'Main civil + steel',
+        })
+        self.assertEqual(resp.status_code, 302)
+        site = WorkSite.objects.get(site_code='RW-02')
+        self.assertEqual(site.suggest_next_bill_number(datetime.date(2026, 11, 25)), 'RW-02/2026/RA-01')
+
+        # Dynamic next-bill-number API
+        api_resp = self.client.get(reverse('billing:next_bill_number_api'), {'site': site.id, 'date': '2026-11-25'})
+        self.assertEqual(api_resp.status_code, 200)
+        self.assertEqual(api_resp.json()['bill_number'], 'RW-02/2026/RA-01')
+
+        # Create bill with blank bill_number -> auto-generates 'RW-02/2026/RA-01'
+        self.client.post(reverse('billing:site_bill_create', args=[site.id]), {
+            'work_site': site.id,
+            'client_name': site.client_name,
+            'building_name': site.name,
+            'bill_number': '',
+            'bill_date': '2026-11-25',
+            'sgst_rate': '9.00',
+            'cgst_rate': '9.00',
+            'contractor_name': 'MALLICK CONSTRUCTION',
+            'contractor_tagline': 'Engineer & Contractor',
+            'contractor_address': 'Raipur',
+            'contractor_phone': '8085407804',
+            'contractor_email': 'test@example.com',
+        })
+        self.assertEqual(site.bills.count(), 1)
+        b1 = site.bills.first()
+        self.assertEqual(b1.bill_number, 'RW-02/2026/RA-01')
+        self.assertEqual(site.suggest_next_bill_number(datetime.date(2026, 11, 25)), 'RW-02/2026/RA-02')
+        # Year rollover resets sequence cleanly
+        self.assertEqual(site.suggest_next_bill_number(datetime.date(2027, 1, 10)), 'RW-02/2027/RA-01')
+
+        # User can freely edit the bill number to a custom string
+        self.client.post(reverse('billing:bill_edit', args=[b1.id]), {
+            'work_site': site.id,
+            'client_name': site.client_name,
+            'building_name': site.name,
+            'bill_number': 'CUSTOM-RA-01-SPECIAL',
+            'bill_date': '2026-11-25',
+            'sgst_rate': '9.00',
+            'cgst_rate': '9.00',
+            'contractor_name': 'MALLICK CONSTRUCTION',
+            'contractor_tagline': 'Engineer & Contractor',
+            'contractor_address': 'Raipur',
+            'contractor_phone': '8085407804',
+            'contractor_email': 'test@example.com',
+        })
+        b1.refresh_from_db()
+        self.assertEqual(b1.bill_number, 'CUSTOM-RA-01-SPECIAL')
+
+        # Check Work Site pages render cleanly
+        self.assertEqual(self.client.get(reverse('billing:dashboard')).status_code, 200)
+        self.assertEqual(self.client.get(reverse('billing:all_bills')).status_code, 200)
+        self.assertEqual(self.client.get(reverse('billing:work_site_detail', args=[site.id])).status_code, 200)
+        self.assertEqual(self.client.get(reverse('billing:work_site_edit', args=[site.id])).status_code, 200)
+        self.assertEqual(self.client.get(reverse('billing:site_bill_create', args=[site.id])).status_code, 200)
+
+        # Delete work site preserves bills as unassigned
+        self.client.post(reverse('billing:work_site_delete', args=[site.id]))
+        self.assertFalse(WorkSite.objects.filter(id=site.id).exists())
+        self.assertTrue(Bill.objects.filter(client_name='Surya Logistics', work_site__isnull=True).exists())
+
+    def test_optional_one_percent_tds_in_abstract_total(self):
+        bill = Bill.objects.create(
+            client_name='TDS Client',
+            building_name='Block B',
+            sgst_rate=Decimal('9.00'),
+            cgst_rate=Decimal('9.00'),
+        )
+        AbstractItem.objects.create(
+            bill=bill,
+            serial_no='1',
+            description='Slab Work',
+            unit='Sq.ft',
+            manual_quantity=Decimal('100.00'),
+            rate=Decimal('1000.00'),
+            order=1,
+        )
+
+        # Disabled by default
+        self.assertFalse(bill.apply_tds)
+        self.assertEqual(bill.subtotal_amount, Decimal('100000.00'))
+        self.assertEqual(bill.grand_total, Decimal('118000.00'))
+        self.assertEqual(bill.tds_amount, Decimal('0.00'))
+        self.assertEqual(bill.net_payable, Decimal('118000.00'))
+
+        # Print & Excel omit TDS when off
+        print_off = self.client.get(reverse('billing:bill_print', args=[bill.id]) + '?sheets=abstract')
+        self.assertNotContains(print_off, 'Less: TDS 1%')
+        wb_off = export_bill_to_workbook(bill)
+        abs_off_labels = [wb_off['ABSTRACT'].cell(r, 5).value for r in range(1, wb_off['ABSTRACT'].max_row + 1)]
+        self.assertNotIn('Less: TDS 1%', abs_off_labels)
+
+        # Toggle ON via AJAX
+        resp = self.client.post(
+            reverse('billing:bill_toggle_tds', args=[bill.id]),
+            data=json.dumps({'apply_tds': True}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp.status_code, 200)
+        summary = resp.json()['summary']
+        self.assertTrue(summary['apply_tds'])
+        self.assertEqual(summary['grand_total'], '118000.00')
+        self.assertEqual(summary['tds_amount'], '1000.00')
+        self.assertEqual(summary['net_payable'], '117000.00')
+
+        bill.refresh_from_db()
+        self.assertTrue(bill.apply_tds)
+        self.assertEqual(bill.tds_amount, Decimal('1000.00'))
+        self.assertEqual(bill.net_payable, Decimal('117000.00'))
+
+        # Detail & Print views show TDS & Net Payable
+        detail_resp = self.client.get(reverse('billing:bill_detail', args=[bill.id]))
+        self.assertContains(detail_resp, 'Less: TDS 1%')
+        self.assertContains(detail_resp, '1,17,000.00')
+
+        print_on = self.client.get(reverse('billing:bill_print', args=[bill.id]) + '?sheets=abstract')
+        self.assertContains(print_on, 'Less: TDS 1%')
+        self.assertContains(print_on, 'Net Payable')
+        self.assertContains(print_on, '1,17,000.00')
+
+        # Excel export includes TDS & Net Payable formulas referencing Subtotal & Grand Total
+        wb_on = export_bill_to_workbook(bill)
+        ws_abs = wb_on['ABSTRACT']
+        rows_by_label = {
+            str(ws_abs.cell(r, 5).value or '').strip(): r
+            for r in range(1, ws_abs.max_row + 1)
+        }
+        self.assertIn('Total', rows_by_label)
+        self.assertIn('Grand Total', rows_by_label)
+        self.assertIn('Less: TDS 1%', rows_by_label)
+        self.assertIn('Net Payable', rows_by_label)
+        total_r = rows_by_label['Total']
+        grand_r = rows_by_label['Grand Total']
+        tds_r = rows_by_label['Less: TDS 1%']
+        net_r = rows_by_label['Net Payable']
+        self.assertEqual(ws_abs.cell(tds_r, 7).value, f'=G{total_r}*1%')
+        self.assertEqual(ws_abs.cell(net_r, 7).value, f'=G{grand_r}-G{tds_r}')
+
+        # Duplicate preserves apply_tds
+        self.client.post(reverse('billing:bill_duplicate', args=[bill.id]))
+        dup = Bill.objects.filter(client_name='TDS Client').exclude(id=bill.id).get()
+        self.assertTrue(dup.apply_tds)
+
+        # Toggle OFF via AJAX
+        resp_off = self.client.post(
+            reverse('billing:bill_toggle_tds', args=[bill.id]),
+            data=json.dumps({'apply_tds': False}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp_off.status_code, 200)
+        self.assertFalse(resp_off.json()['summary']['apply_tds'])
+        self.assertEqual(resp_off.json()['summary']['net_payable'], '118000.00')
+
+
+class AuthenticationSecurityTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+
+    def test_first_time_setup_and_lockdown(self):
+        # When zero users exist, /accounts/login/ redirects to /accounts/setup/
+        resp = self.client.get(reverse('login'))
+        self.assertRedirects(resp, reverse('first_time_setup'))
+
+        # Creating the first admin account succeeds and logs in
+        resp = self.client.post(reverse('first_time_setup'), {
+            'username': 'parikshit',
+            'password': 'MallickSecurePassword#2026',
+            'password_confirmation': 'MallickSecurePassword#2026',
+        })
+        # Django 6 UserCreationForm uses password1/password2; verify with standard field names
+        User = get_user_model()
+        if User.objects.count() == 0:
+            resp = self.client.post(reverse('first_time_setup'), {
+                'username': 'parikshit',
+                'password1': 'MallickSecurePassword#2026',
+                'password2': 'MallickSecurePassword#2026',
+            })
+        self.assertEqual(User.objects.count(), 1)
+        admin_user = User.objects.get(username='parikshit')
+        self.assertTrue(admin_user.is_staff)
+        self.assertTrue(admin_user.is_superuser)
+        self.assertRedirects(resp, reverse('billing:dashboard'))
+
+        # Setup page permanently locks itself once any user exists
+        self.client.logout()
+        resp = self.client.get(reverse('first_time_setup'))
+        self.assertRedirects(resp, reverse('login'))
+        resp = self.client.post(reverse('first_time_setup'), {
+            'username': 'attacker',
+            'password1': 'MallickSecurePassword#2026',
+            'password2': 'MallickSecurePassword#2026',
+        })
+        self.assertRedirects(resp, reverse('login'))
+        self.assertFalse(User.objects.filter(username='attacker').exists())
+
+    def test_all_billing_routes_require_login(self):
+        User = get_user_model()
+        User.objects.create_user(username='staff1', password='MallickSecurePassword#2026', is_staff=True)
+        site = WorkSite.objects.create(client_name='Test Co', name='Site A')
+        bill = Bill.objects.create(work_site=site, client_name='Test Co', building_name='Site A')
+
+        protected_get_urls = [
+            reverse('billing:dashboard'),
+            reverse('billing:all_bills'),
+            reverse('billing:company_settings'),
+            reverse('billing:user_list'),
+            reverse('billing:work_site_create'),
+            reverse('billing:work_site_detail', args=[site.id]),
+            reverse('billing:work_site_edit', args=[site.id]),
+            reverse('billing:site_bill_create', args=[site.id]),
+            reverse('billing:bill_create'),
+            reverse('billing:bill_detail', args=[bill.id]),
+            reverse('billing:bill_edit', args=[bill.id]),
+            reverse('billing:bill_export_excel', args=[bill.id]),
+            reverse('billing:bill_print', args=[bill.id]),
+        ]
+        for url in protected_get_urls:
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 302, f'{url} did not redirect unauthenticated user')
+            self.assertIn('/accounts/login/', resp['Location'])
+
+        # AJAX calls return 401 JSON when unauthenticated
+        ajax_resp = self.client.post(
+            reverse('billing:abstract_item_add', args=[bill.id]),
+            data='{}',
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(ajax_resp.status_code, 401)
+
+    def test_login_logout_and_staff_user_management(self):
+        User = get_user_model()
+        User.objects.create_user(username='admin1', password='MallickSecurePassword#2026', is_staff=True)
+
+        # Bad password fails
+        bad = self.client.post(reverse('login'), {'username': 'admin1', 'password': 'wrong'})
+        self.assertEqual(bad.status_code, 200)
+        self.assertFalse(bad.wsgi_request.user.is_authenticated)
+
+        # Valid login works
+        ok = self.client.post(reverse('login'), {'username': 'admin1', 'password': 'MallickSecurePassword#2026'})
+        self.assertRedirects(ok, reverse('billing:dashboard'))
+
+        # Admin can create a non-staff billing user
+        resp = self.client.post(reverse('billing:user_list'), {
+            'username': 'site_clerk',
+            'password1': 'ClerkSecurePass#2026',
+            'password2': 'ClerkSecurePass#2026',
+        })
+        self.assertRedirects(resp, reverse('billing:user_list'))
+        clerk = User.objects.get(username='site_clerk')
+        self.assertFalse(clerk.is_staff)
+
+        # Toggle active off
+        self.client.post(reverse('billing:user_toggle_active', args=[clerk.id]))
+        clerk.refresh_from_db()
+        self.assertFalse(clerk.is_active)
+
+        # Non-staff user gets 403 on user management
+        clerk.is_active = True
+        clerk.save()
+        self.client.force_login(clerk)
+        self.assertEqual(self.client.get(reverse('billing:user_list')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('billing:dashboard')).status_code, 200)
+
+        # Logout via POST clears session
+        out = self.client.post(reverse('logout'))
+        self.assertRedirects(out, reverse('login'))
+        self.assertEqual(self.client.get(reverse('billing:dashboard')).status_code, 302)
+
+
+class PublicClientWebsiteTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+
+    def test_public_landing_page_and_inquiry_flow(self):
+        # Unauthenticated visitor can open the landing page
+        resp = self.client.get(reverse('billing:public_home'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'MALLICK CONSTRUCTION')
+        self.assertContains(resp, 'Request a Free Site Quote')
+        self.assertContains(resp, 'Building C-76 Commercial RCC')
+        self.assertContains(resp, 'Rajesh Agrawal')
+
+        # Visitor submits a quote inquiry via AJAX
+        inq_resp = self.client.post(
+            reverse('billing:public_inquiry_submit'),
+            {
+                'name': 'Amit Sharma',
+                'company_name': 'Shree Infra',
+                'phone': '9826012345',
+                'email': 'amit@shreeinfra.in',
+                'project_type': 'Industrial Shed / Warehouse',
+                'location': 'Urla, Raipur',
+                'estimated_area': '15,000 Sq.ft',
+                'message': 'Need RCC columns and industrial flooring quote.',
+            },
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(inq_resp.status_code, 200)
+        self.assertTrue(inq_resp.json()['ok'])
+        inquiry = ClientInquiry.objects.get(name='Amit Sharma')
+        self.assertEqual(inquiry.status, ClientInquiry.STATUS_NEW)
+
+        # Public site manager requires login
+        mgr_url = reverse('billing:public_site_manager')
+        self.assertEqual(self.client.get(mgr_url).status_code, 302)
+
+        # Admin can view inquiry, update status, and add a featured project & review
+        User = get_user_model()
+        admin = User.objects.create_user(username='site_admin', password='MallickSecurePassword#2026', is_staff=True)
+        self.client.force_login(admin)
+
+        mgr_resp = self.client.get(mgr_url)
+        self.assertEqual(mgr_resp.status_code, 200)
+        self.assertContains(mgr_resp, 'Amit Sharma')
+
+        self.client.post(
+            reverse('billing:inquiry_update_status', args=[inquiry.id]),
+            {'status': ClientInquiry.STATUS_CONTACTED},
+        )
+        inquiry.refresh_from_db()
+        self.assertEqual(inquiry.status, ClientInquiry.STATUS_CONTACTED)
+
+        self.client.post(
+            reverse('billing:showcase_project_add'),
+            {
+                'title': 'Naya Raipur Office Annex',
+                'client_name': 'CG Builders',
+                'location': 'Naya Raipur',
+                'category': ShowcaseProject.CATEGORY_COMMERCIAL,
+                'completion_year': '2026',
+                'area_or_scope': '18,000 Sq.ft RCC',
+                'summary': 'Turnkey RCC frame and exterior finishing.',
+                'image_filename': 'billing/images/project-commercial.jpg',
+                'is_featured': 'on',
+                'display_order': '4',
+            },
+        )
+        self.client.post(
+            reverse('billing:client_review_add'),
+            {
+                'client_name': 'Neha Tiwari',
+                'company_or_role': 'Director, CG Builders',
+                'project_name': 'Naya Raipur Office Annex',
+                'rating': '5',
+                'quote': 'Very clean RCC finish and timely execution.',
+                'is_published': 'on',
+                'display_order': '4',
+            },
+        )
+
+        # New project & review appear on public landing page
+        self.client.logout()
+        resp2 = self.client.get(reverse('billing:public_home'))
+        self.assertContains(resp2, 'Naya Raipur Office Annex')
+        self.assertContains(resp2, 'Neha Tiwari')

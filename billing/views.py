@@ -1,0 +1,1265 @@
+from decimal import Decimal, InvalidOperation
+from functools import wraps
+import io
+import json
+import re
+from pathlib import Path
+
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth import get_user_model, login
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.forms import UserCreationForm
+from django.contrib.auth.views import LoginView
+from django.db import transaction
+from django.db.models import Q
+from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.http import require_POST
+
+from .excel_io import export_bill_to_workbook, import_bill_from_workbook
+from .forms import (
+    BillForm,
+    ClientInquiryForm,
+    ClientReviewForm,
+    CompanyProfileForm,
+    ExcelImportForm,
+    ShowcaseProjectForm,
+    WorkSiteForm,
+)
+from .models import (
+    STEEL_DIAMETERS,
+    AbstractItem,
+    Bill,
+    ClientInquiry,
+    ClientReview,
+    CompanyProfile,
+    MeasurementRow,
+    MeasurementSection,
+    ShowcaseProject,
+    SteelRow,
+    SteelSection,
+    WorkSite,
+    parse_calc_nos,
+)
+
+
+def _is_ajax(request) -> bool:
+    return (
+        request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+        or 'application/json' in request.headers.get('Accept', '')
+    )
+
+
+def billing_login_required(view_func):
+    """Require authentication for all billing views, returning 401 JSON for AJAX calls."""
+
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        if not request.user.is_authenticated and _is_ajax(request):
+            return JsonResponse(
+                {'ok': False, 'error': 'Authentication required', 'login_url': settings.LOGIN_URL},
+                status=401,
+            )
+        return login_required(view_func)(request, *args, **kwargs)
+
+    return _wrapped
+
+
+def first_time_setup(request):
+    """One-time admin account creation; permanently disabled once any user exists."""
+    User = get_user_model()
+    if User.objects.exists():
+        return redirect('login')
+
+    if request.method == 'POST':
+        form = UserCreationForm(request.POST)
+        if form.is_valid():
+            user = form.save(commit=False)
+            user.is_staff = True
+            user.is_superuser = True
+            user.save()
+            login(request, user)
+            messages.success(request, f'Admin account "{user.username}" created. Welcome to Mallick Construction!')
+            return redirect('billing:dashboard')
+    else:
+        form = UserCreationForm()
+
+    return render(request, 'registration/setup.html', {'form': form})
+
+
+def custom_login(request):
+    """Redirect to initial setup if no users exist yet; otherwise render login."""
+    User = get_user_model()
+    if not User.objects.exists():
+        return redirect('first_time_setup')
+    if request.user.is_authenticated:
+        return redirect('billing:dashboard')
+    return LoginView.as_view(template_name='registration/login.html')(request)
+
+
+def _payload(request) -> dict:
+    if request.content_type and 'application/json' in request.content_type:
+        try:
+            return json.loads(request.body.decode('utf-8') or '{}')
+        except json.JSONDecodeError:
+            return {}
+    return request.POST
+
+
+def _dec(val, default=None):
+    if val is None or str(val).strip() == '':
+        return default
+    try:
+        return Decimal(str(val).strip())
+    except (InvalidOperation, ValueError):
+        return default
+
+
+def _bill_summary_dict(bill: Bill) -> dict:
+    return {
+        'subtotal_amount': f'{bill.subtotal_amount:.2f}',
+        'sgst_amount': f'{bill.sgst_amount:.2f}',
+        'cgst_amount': f'{bill.cgst_amount:.2f}',
+        'grand_total': f'{bill.grand_total:.2f}',
+        'apply_tds': bill.apply_tds,
+        'tds_amount': f'{bill.tds_amount:.2f}',
+        'net_payable': f'{bill.net_payable:.2f}',
+        'total_measurement_qty': f'{bill.total_measurement_qty:.2f}',
+        'total_steel_weight_kg': f'{bill.total_steel_weight_kg:.2f}',
+        'total_steel_weight_mt': f'{bill.total_steel_weight_mt:.3f}',
+    }
+
+
+def _extract_phones(phone_str: str) -> list[str]:
+    return [p.strip() for p in re.split(r'[,/;|]+', phone_str or '') if p.strip()]
+
+
+def public_landing(request):
+    """Public client-facing landing page for Mallick Construction."""
+    company = CompanyProfile.get_default()
+    projects = list(ShowcaseProject.objects.filter(is_featured=True))
+    reviews = list(ClientReview.objects.filter(is_published=True))
+    phones = _extract_phones(company.phone)
+    avg_rating = (
+        round(sum(r.rating for r in reviews) / len(reviews), 1)
+        if reviews
+        else 5.0
+    )
+    return render(
+        request,
+        'billing/public_landing.html',
+        {
+            'company': company,
+            'phones': phones,
+            'primary_phone': phones[0] if phones else company.phone,
+            'projects': projects,
+            'reviews': reviews,
+            'avg_rating': avg_rating,
+            'active_sites_count': WorkSite.objects.filter(status=WorkSite.STATUS_ACTIVE).count(),
+            'inquiry_form': ClientInquiryForm(),
+        },
+    )
+
+
+@require_POST
+def public_inquiry_submit(request):
+    """Handle public quote/contact inquiry submissions from the landing page."""
+    form = ClientInquiryForm(request.POST)
+    if form.is_valid():
+        inquiry = form.save()
+        if _is_ajax(request):
+            return JsonResponse({
+                'ok': True,
+                'message': f'Thank you, {inquiry.name}! Our engineering team will call you back shortly.',
+            })
+        messages.success(
+            request,
+            f'Thank you, {inquiry.name}! Your inquiry has been received. We will contact you shortly on {inquiry.phone}.',
+        )
+        return redirect(f"{reverse('billing:public_home')}#contact")
+
+    if _is_ajax(request):
+        return JsonResponse({'ok': False, 'errors': form.errors}, status=400)
+    messages.error(request, 'Please fill in your name, phone number, and project requirements.')
+    return redirect(f"{reverse('billing:public_home')}#contact")
+
+
+@billing_login_required
+def dashboard(request):
+    sites_qs = WorkSite.objects.prefetch_related(
+        'bills__abstract_items',
+        'bills__measurement_sections__rows',
+        'bills__steel_sections__rows',
+    ).all()
+
+    query = request.GET.get('q', '').strip()
+    status_filter = request.GET.get('status', '').strip()
+
+    if query:
+        sites_qs = sites_qs.filter(
+            Q(name__icontains=query)
+            | Q(client_name__icontains=query)
+            | Q(site_code__icontains=query)
+            | Q(location__icontains=query)
+        )
+    if status_filter in (WorkSite.STATUS_ACTIVE, WorkSite.STATUS_COMPLETED, WorkSite.STATUS_ON_HOLD):
+        sites_qs = sites_qs.filter(status=status_filter)
+
+    sites = list(sites_qs)
+    unassigned_bills = list(
+        Bill.objects.filter(work_site__isnull=True).prefetch_related(
+            'abstract_items', 'measurement_sections__rows', 'steel_sections__rows'
+        )
+    )
+
+    all_bills_qs = Bill.objects.prefetch_related(
+        'abstract_items', 'measurement_sections__rows', 'steel_sections__rows'
+    ).all()
+    total_billed = sum((s.total_billed for s in sites), Decimal('0.00')) + sum(
+        (b.grand_total for b in unassigned_bills), Decimal('0.00')
+    )
+    total_steel_kg = sum((s.total_steel_weight_kg for s in sites), Decimal('0')) + sum(
+        (b.total_steel_weight_kg for b in unassigned_bills), Decimal('0')
+    )
+    total_bills_count = sum(s.bills.count() for s in sites) + len(unassigned_bills)
+
+    return render(
+        request,
+        'billing/dashboard.html',
+        {
+            'sites': sites,
+            'unassigned_bills': unassigned_bills,
+            'total_bills_count': total_bills_count,
+            'total_all_bills': all_bills_qs.count(),
+            'total_billed': total_billed,
+            'total_steel_kg': total_steel_kg,
+            'query': query,
+            'status_filter': status_filter,
+            'status_choices': WorkSite.STATUS_CHOICES,
+            'import_form': ExcelImportForm(),
+            'company': CompanyProfile.get_default(),
+            'new_inquiries_count': ClientInquiry.objects.filter(status=ClientInquiry.STATUS_NEW).count(),
+        },
+    )
+
+
+@billing_login_required
+def all_bills(request):
+    bills = Bill.objects.select_related('work_site').prefetch_related(
+        'abstract_items',
+        'measurement_sections__rows',
+        'steel_sections__rows',
+    ).all()
+
+    query = request.GET.get('q', '').strip()
+    site_id = request.GET.get('site', '').strip()
+    if query:
+        bills = bills.filter(
+            Q(client_name__icontains=query)
+            | Q(building_name__icontains=query)
+            | Q(bill_number__icontains=query)
+            | Q(work_site__name__icontains=query)
+        )
+    if site_id:
+        bills = bills.filter(work_site_id=site_id)
+
+    bills_list = list(bills)
+    total_billed = sum((b.grand_total for b in bills_list), Decimal('0.00'))
+    return render(
+        request,
+        'billing/all_bills.html',
+        {
+            'bills': bills_list,
+            'sites': WorkSite.objects.all(),
+            'selected_site_id': site_id,
+            'total_billed': total_billed,
+            'query': query,
+            'import_form': ExcelImportForm(),
+            'company': CompanyProfile.get_default(),
+        },
+    )
+
+
+@billing_login_required
+def work_site_create(request):
+    if request.method == 'POST':
+        form = WorkSiteForm(request.POST)
+        if form.is_valid():
+            site = form.save()
+            messages.success(request, f'Created Work Site "{site.name}".')
+            return redirect('billing:work_site_detail', site_id=site.id)
+    else:
+        form = WorkSiteForm()
+    return render(request, 'billing/work_site_form.html', {'form': form, 'is_edit': False})
+
+
+@billing_login_required
+def work_site_detail(request, site_id):
+    site = get_object_or_404(
+        WorkSite.objects.prefetch_related(
+            'bills__abstract_items',
+            'bills__measurement_sections__rows',
+            'bills__steel_sections__rows',
+        ),
+        id=site_id,
+    )
+    bills = list(site.bills.all())
+    import_form = ExcelImportForm(initial={'work_site': site})
+    return render(
+        request,
+        'billing/work_site_detail.html',
+        {
+            'site': site,
+            'bills': bills,
+            'import_form': import_form,
+            'suggested_bill_no': site.suggest_next_bill_number(),
+        },
+    )
+
+
+@billing_login_required
+def work_site_edit(request, site_id):
+    site = get_object_or_404(WorkSite, id=site_id)
+    if request.method == 'POST':
+        form = WorkSiteForm(request.POST, instance=site)
+        if form.is_valid():
+            form.save()
+            messages.success(request, f'Updated Work Site "{site.name}".')
+            return redirect('billing:work_site_detail', site_id=site.id)
+    else:
+        form = WorkSiteForm(instance=site)
+    return render(request, 'billing/work_site_form.html', {'form': form, 'site': site, 'is_edit': True})
+
+
+@billing_login_required
+@require_POST
+def work_site_delete(request, site_id):
+    site = get_object_or_404(WorkSite, id=site_id)
+    name = site.name
+    site.delete()
+    messages.success(request, f'Deleted Work Site "{name}" (its bills were preserved as unassigned).')
+    return redirect('billing:dashboard')
+
+
+@billing_login_required
+def company_settings(request):
+    profile = CompanyProfile.get_default()
+    if request.method == 'POST':
+        form = CompanyProfileForm(request.POST, instance=profile)
+        if form.is_valid():
+            form.save()
+            messages.success(request, 'Company profile updated.')
+            return redirect('billing:dashboard')
+    else:
+        form = CompanyProfileForm(instance=profile)
+    return render(request, 'billing/company_settings.html', {'form': form, 'profile': profile})
+
+
+@billing_login_required
+def next_bill_number_api(request):
+    """Return dynamic site+year RA bill number and site defaults for the bill form."""
+    site_id = request.GET.get('site', '').strip()
+    date_str = request.GET.get('date', '').strip()
+    building = request.GET.get('building', '').strip()
+    client = request.GET.get('client', '').strip()
+
+    bill_date = timezone.localdate()
+    if date_str:
+        try:
+            bill_date = timezone.datetime.strptime(date_str, '%Y-%m-%d').date()
+        except ValueError:
+            pass
+
+    site = WorkSite.objects.filter(id=site_id).first() if site_id else None
+    suggested = WorkSite.suggest_bill_number(
+        work_site=site,
+        building_name=building,
+        client_name=client,
+        bill_date=bill_date,
+    )
+    payload = {'bill_number': suggested}
+    if site is not None:
+        payload['site'] = {
+            'client_name': site.client_name,
+            'building_name': site.name,
+            'sgst_rate': f'{site.default_sgst_rate:.2f}',
+            'cgst_rate': f'{site.default_cgst_rate:.2f}',
+        }
+    return JsonResponse(payload)
+
+
+@billing_login_required
+def bill_create(request, site_id=None):
+    profile = CompanyProfile.get_default()
+    site = get_object_or_404(WorkSite, id=site_id) if site_id else None
+    if site is None and request.GET.get('site'):
+        site = WorkSite.objects.filter(id=request.GET.get('site')).first()
+
+    today = timezone.localdate()
+    initial = {
+        'contractor_name': profile.name,
+        'contractor_tagline': profile.tagline,
+        'contractor_address': profile.address,
+        'contractor_phone': profile.phone,
+        'contractor_email': profile.email,
+        'contractor_gstin': profile.gstin,
+        'bill_date': today,
+        'bill_number': WorkSite.suggest_bill_number(work_site=site, bill_date=today),
+    }
+    if site:
+        initial.update({
+            'work_site': site.id,
+            'client_name': site.client_name,
+            'building_name': site.name,
+            'sgst_rate': site.default_sgst_rate,
+            'cgst_rate': site.default_cgst_rate,
+        })
+
+    if request.method == 'POST':
+        form = BillForm(request.POST)
+        if form.is_valid():
+            bill = form.save(commit=False)
+            if bill.work_site is None:
+                bill.work_site = WorkSite.get_or_create_for_names(bill.client_name, bill.building_name)
+            if not (bill.bill_number or '').strip():
+                bill.bill_number = bill.work_site.suggest_next_bill_number(bill_date=bill.bill_date)
+            bill.save()
+            messages.success(request, f'Created {bill}.')
+            return redirect('billing:bill_detail', bill_id=bill.id)
+    else:
+        form = BillForm(initial=initial)
+    return render(request, 'billing/bill_form.html', {'form': form, 'is_edit': False, 'site': site})
+
+
+@billing_login_required
+def bill_edit(request, bill_id):
+    bill = get_object_or_404(Bill, id=bill_id)
+    if request.method == 'POST':
+        form = BillForm(request.POST, instance=bill)
+        if form.is_valid():
+            edited = form.save(commit=False)
+            if edited.work_site is None:
+                edited.work_site = WorkSite.get_or_create_for_names(edited.client_name, edited.building_name)
+            if not (edited.bill_number or '').strip():
+                edited.bill_number = edited.work_site.suggest_next_bill_number(bill_date=edited.bill_date)
+            edited.save()
+            messages.success(request, 'Bill header & GST settings updated.')
+            return redirect('billing:bill_detail', bill_id=bill.id)
+    else:
+        form = BillForm(instance=bill)
+    return render(request, 'billing/bill_form.html', {'form': form, 'bill': bill, 'is_edit': True})
+
+
+@billing_login_required
+@require_POST
+def bill_import_excel(request):
+    form = ExcelImportForm(request.POST, request.FILES)
+    if not form.is_valid():
+        for errs in form.errors.values():
+            for e in errs:
+                messages.error(request, e)
+        return redirect('billing:dashboard')
+    try:
+        target_site = form.cleaned_data.get('work_site')
+        with transaction.atomic():
+            bill = import_bill_from_workbook(request.FILES['excel_file'], work_site=target_site)
+        messages.success(request, f'Imported Excel bill: {bill} (Site: {bill.work_site})')
+        return redirect('billing:bill_detail', bill_id=bill.id)
+    except Exception as exc:
+        messages.error(request, f'Could not import Excel file: {exc}')
+        return redirect('billing:dashboard')
+
+
+@billing_login_required
+@require_POST
+def bill_load_reference(request):
+    ref_path = Path(settings.BASE_DIR) / 'AQ_RA_2.xlsx'
+    if not ref_path.exists():
+        messages.error(request, 'Reference file AQ_RA_2.xlsx not found.')
+        return redirect('billing:dashboard')
+    with transaction.atomic():
+        with ref_path.open('rb') as f:
+            bill = import_bill_from_workbook(f)
+    messages.success(request, f'Loaded reference bill from AQ_RA_2.xlsx as #{bill.id}.')
+    return redirect('billing:bill_detail', bill_id=bill.id)
+
+
+@billing_login_required
+@require_POST
+def bill_duplicate(request, bill_id):
+    source = get_object_or_404(Bill, id=bill_id)
+    today = timezone.localdate()
+    if source.work_site is not None:
+        next_bill_number = source.work_site.suggest_next_bill_number(bill_date=today)
+    else:
+        match = re.search(r'(\d+)\s*$', source.bill_number)
+        if match:
+            next_num = int(match.group(1)) + 1
+            next_bill_number = f'{source.bill_number[:match.start()]}{next_num}'
+        else:
+            next_bill_number = f'{source.bill_number} (Copy)'
+
+    with transaction.atomic():
+        new_bill = Bill.objects.create(
+            work_site=source.work_site,
+            contractor_name=source.contractor_name,
+            contractor_tagline=source.contractor_tagline,
+            contractor_address=source.contractor_address,
+            contractor_phone=source.contractor_phone,
+            contractor_email=source.contractor_email,
+            contractor_gstin=source.contractor_gstin,
+            client_name=source.client_name,
+            building_name=source.building_name,
+            bill_number=next_bill_number,
+            sgst_rate=source.sgst_rate,
+            cgst_rate=source.cgst_rate,
+            apply_tds=source.apply_tds,
+            notes=source.notes,
+        )
+
+        m_sec_map = {}
+        for sec in source.measurement_sections.prefetch_related('rows').all():
+            new_sec = MeasurementSection.objects.create(
+                bill=new_bill,
+                serial_no=sec.serial_no,
+                title=sec.title,
+                order=sec.order,
+            )
+            m_sec_map[sec.id] = new_sec
+            for row in sec.rows.all():
+                MeasurementRow.objects.create(
+                    section=new_sec,
+                    serial_no=row.serial_no,
+                    particulars=row.particulars,
+                    nos_1=row.nos_1,
+                    nos_2=row.nos_2,
+                    length=row.length,
+                    breadth=row.breadth,
+                    height=row.height,
+                    remark=row.remark,
+                    order=row.order,
+                )
+
+        s_sec_map = {}
+        for sec in source.steel_sections.prefetch_related('rows').all():
+            new_sec = SteelSection.objects.create(
+                bill=new_bill,
+                serial_no=sec.serial_no,
+                title=sec.title,
+                order=sec.order,
+            )
+            s_sec_map[sec.id] = new_sec
+            for row in sec.rows.all():
+                SteelRow.objects.create(
+                    section=new_sec,
+                    serial_no=row.serial_no,
+                    description=row.description,
+                    diameter=row.diameter,
+                    calc_nos=row.calc_nos,
+                    shape=row.shape,
+                    no_of_bars=row.no_of_bars,
+                    cutting_length=row.cutting_length,
+                    order=row.order,
+                )
+
+        for item in source.abstract_items.all():
+            AbstractItem.objects.create(
+                bill=new_bill,
+                serial_no=item.serial_no,
+                description=item.description,
+                unit=item.unit,
+                source_type=item.source_type,
+                measurement_section=m_sec_map.get(item.measurement_section_id),
+                steel_section=s_sec_map.get(item.steel_section_id),
+                round_quantity=item.round_quantity,
+                manual_quantity=item.manual_quantity,
+                rate=item.rate,
+                remark=item.remark,
+                order=item.order,
+            )
+
+    messages.success(request, f'Duplicated bill as "{new_bill.bill_number}".')
+    return redirect('billing:bill_detail', bill_id=new_bill.id)
+
+
+@billing_login_required
+@require_POST
+def bill_delete(request, bill_id):
+    bill = get_object_or_404(Bill, id=bill_id)
+    site_id = bill.work_site_id
+    label = str(bill)
+    bill.delete()
+    messages.success(request, f'Deleted {label}.')
+    if site_id and request.POST.get('next') == 'site':
+        return redirect('billing:work_site_detail', site_id=site_id)
+    return redirect('billing:dashboard')
+
+
+@billing_login_required
+def bill_detail(request, bill_id):
+    bill = get_object_or_404(
+        Bill.objects.prefetch_related(
+            'abstract_items__measurement_section',
+            'abstract_items__steel_section',
+            'measurement_sections__rows',
+            'steel_sections__rows',
+        ),
+        id=bill_id,
+    )
+    active_tab = request.GET.get('tab', 'abstract')
+    if active_tab not in ('abstract', 'measurement', 'sariya'):
+        active_tab = 'abstract'
+
+    return render(
+        request,
+        'billing/bill_detail.html',
+        {
+            'bill': bill,
+            'active_tab': active_tab,
+            'steel_diameters': STEEL_DIAMETERS,
+            'source_choices': AbstractItem.SOURCE_CHOICES,
+        },
+    )
+
+
+@billing_login_required
+def bill_export_excel(request, bill_id):
+    bill = get_object_or_404(
+        Bill.objects.prefetch_related(
+            'abstract_items',
+            'measurement_sections__rows',
+            'steel_sections__rows',
+        ),
+        id=bill_id,
+    )
+    wb = export_bill_to_workbook(bill, paper_size=request.GET.get('paper', 'a4'))
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    safe_name = re.sub(r'[^A-Za-z0-9._-]+', '_', f'{bill.client_name}_{bill.building_name}_{bill.bill_number}').strip('_')
+    response = HttpResponse(
+        buf.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    response['Content-Disposition'] = f'attachment; filename="{safe_name}.xlsx"'
+    return response
+
+
+@billing_login_required
+def bill_print(request, bill_id):
+    bill = get_object_or_404(
+        Bill.objects.prefetch_related(
+            'abstract_items',
+            'measurement_sections__rows',
+            'steel_sections__rows',
+        ),
+        id=bill_id,
+    )
+    sheets = request.GET.get('sheets', 'all')
+    if sheets not in ('all', 'abstract', 'measurement', 'sariya'):
+        sheets = 'all'
+    paper = request.GET.get('paper', 'a4').lower()
+    if paper not in ('a4', 'letter'):
+        paper = 'a4'
+    letterpad = request.GET.get('letterpad', '0') == '1'
+    return render(
+        request,
+        'billing/bill_print.html',
+        {
+            'bill': bill,
+            'sheets': sheets,
+            'paper': paper,
+            'letterpad': letterpad,
+            'steel_diameters': STEEL_DIAMETERS,
+        },
+    )
+
+
+# ----------------- ABSTRACT ITEMS -----------------
+
+@billing_login_required
+@require_POST
+def bill_toggle_tds(request, bill_id):
+    bill = get_object_or_404(Bill, id=bill_id)
+    data = _payload(request)
+    if 'apply_tds' in data:
+        val = data.get('apply_tds')
+        if isinstance(val, bool):
+            bill.apply_tds = val
+        else:
+            bill.apply_tds = str(val).strip().lower() in ('1', 'true', 'yes', 'on')
+    else:
+        bill.apply_tds = not bill.apply_tds
+    bill.save(update_fields=['apply_tds', 'updated_at'])
+
+    if _is_ajax(request):
+        return JsonResponse({'ok': True, 'summary': _bill_summary_dict(bill)})
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=abstract")
+
+
+@billing_login_required
+@require_POST
+def abstract_item_add(request, bill_id):
+    bill = get_object_or_404(Bill, id=bill_id)
+    data = _payload(request)
+    next_order = (bill.abstract_items.count() or 0) + 1
+    source_type = data.get('source_type') or AbstractItem.SOURCE_MANUAL
+
+    m_sec = None
+    if data.get('measurement_section'):
+        m_sec = MeasurementSection.objects.filter(id=data.get('measurement_section'), bill=bill).first()
+    s_sec = None
+    if data.get('steel_section'):
+        s_sec = SteelSection.objects.filter(id=data.get('steel_section'), bill=bill).first()
+
+    item = AbstractItem.objects.create(
+        bill=bill,
+        serial_no=(data.get('serial_no') or '').strip(),
+        description=(data.get('description') or 'New Work Item').strip(),
+        unit=(data.get('unit') or '').strip(),
+        source_type=source_type,
+        measurement_section=m_sec,
+        steel_section=s_sec,
+        round_quantity=str(data.get('round_quantity', 'true')).lower() in ('1', 'true', 'yes', 'on'),
+        manual_quantity=_dec(data.get('manual_quantity'), Decimal('0')),
+        rate=_dec(data.get('rate'), Decimal('0')),
+        remark=(data.get('remark') or '').strip(),
+        order=next_order,
+    )
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'item': {
+                'id': item.id,
+                'quantity': f'{item.quantity:.2f}',
+                'amount': f'{item.amount:.2f}',
+            },
+            'summary': _bill_summary_dict(bill),
+        })
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=abstract")
+
+
+@billing_login_required
+@require_POST
+def abstract_item_update(request, item_id):
+    item = get_object_or_404(AbstractItem, id=item_id)
+    data = _payload(request)
+
+    if 'serial_no' in data:
+        item.serial_no = str(data.get('serial_no') or '').strip()
+    if 'description' in data:
+        item.description = str(data.get('description') or '').strip() or item.description
+    if 'unit' in data:
+        item.unit = str(data.get('unit') or '').strip()
+    if 'source_type' in data:
+        item.source_type = data.get('source_type') or AbstractItem.SOURCE_MANUAL
+    if 'measurement_section' in data:
+        ms_id = data.get('measurement_section')
+        item.measurement_section = (
+            MeasurementSection.objects.filter(id=ms_id, bill=item.bill).first() if ms_id else None
+        )
+    if 'steel_section' in data:
+        ss_id = data.get('steel_section')
+        item.steel_section = (
+            SteelSection.objects.filter(id=ss_id, bill=item.bill).first() if ss_id else None
+        )
+    if 'round_quantity' in data:
+        item.round_quantity = str(data.get('round_quantity')).lower() in ('1', 'true', 'yes', 'on')
+    if 'manual_quantity' in data:
+        item.manual_quantity = _dec(data.get('manual_quantity'), Decimal('0'))
+    if 'rate' in data:
+        item.rate = _dec(data.get('rate'), Decimal('0'))
+    if 'remark' in data:
+        item.remark = str(data.get('remark') or '').strip()
+    item.save()
+
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'item': {
+                'id': item.id,
+                'quantity': f'{item.quantity:.2f}',
+                'amount': f'{item.amount:.2f}',
+            },
+            'summary': _bill_summary_dict(item.bill),
+        })
+    return redirect(f"{reverse('billing:bill_detail', args=[item.bill_id])}?tab=abstract")
+
+
+@billing_login_required
+@require_POST
+def abstract_item_delete(request, item_id):
+    item = get_object_or_404(AbstractItem, id=item_id)
+    bill = item.bill
+    item.delete()
+    if _is_ajax(request):
+        return JsonResponse({'ok': True, 'summary': _bill_summary_dict(bill)})
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=abstract")
+
+
+# ----------------- MEASUREMENT SECTIONS & ROWS -----------------
+
+@billing_login_required
+@require_POST
+def measurement_section_add(request, bill_id):
+    bill = get_object_or_404(Bill, id=bill_id)
+    data = _payload(request)
+    next_num = (bill.measurement_sections.count() or 0) + 1
+    title = (data.get('title') or f'Section {next_num}').strip()
+    sec = MeasurementSection.objects.create(
+        bill=bill,
+        serial_no=int(data.get('serial_no') or next_num),
+        title=title,
+        order=next_num,
+    )
+    MeasurementRow.objects.create(
+        section=sec,
+        particulars=title,
+        nos_1=Decimal('1'),
+        nos_2=Decimal('1'),
+        order=1,
+    )
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=measurement")
+
+
+@billing_login_required
+@require_POST
+def measurement_section_update(request, section_id):
+    sec = get_object_or_404(MeasurementSection, id=section_id)
+    data = _payload(request)
+    if 'title' in data and str(data.get('title')).strip():
+        sec.title = str(data.get('title')).strip()
+    if 'serial_no' in data and str(data.get('serial_no')).strip():
+        try:
+            sec.serial_no = int(data.get('serial_no'))
+        except ValueError:
+            pass
+    sec.save()
+    if _is_ajax(request):
+        return JsonResponse({'ok': True, 'title': sec.title})
+    return redirect(f"{reverse('billing:bill_detail', args=[sec.bill_id])}?tab=measurement")
+
+
+@billing_login_required
+@require_POST
+def measurement_section_delete(request, section_id):
+    sec = get_object_or_404(MeasurementSection, id=section_id)
+    bill_id = sec.bill_id
+    sec.delete()
+    return redirect(f"{reverse('billing:bill_detail', args=[bill_id])}?tab=measurement")
+
+
+@billing_login_required
+@require_POST
+def measurement_section_send_to_abstract(request, section_id):
+    sec = get_object_or_404(MeasurementSection, id=section_id)
+    bill = sec.bill
+    existing = bill.abstract_items.filter(measurement_section=sec).first()
+    if existing:
+        existing.source_type = AbstractItem.SOURCE_MEASUREMENT
+        existing.save()
+        messages.info(request, f'Abstract item "{existing.description}" is already linked to "{sec.title}".')
+    else:
+        next_order = (bill.abstract_items.count() or 0) + 1
+        AbstractItem.objects.create(
+            bill=bill,
+            serial_no=str(next_order),
+            description=sec.title,
+            unit='Sq.ft',
+            source_type=AbstractItem.SOURCE_MEASUREMENT,
+            measurement_section=sec,
+            round_quantity=True,
+            rate=Decimal('0'),
+            order=next_order,
+        )
+        messages.success(request, f'Added "{sec.title}" to Abstract Sheet (linked live).')
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=abstract")
+
+
+@billing_login_required
+@require_POST
+def measurement_row_add(request, section_id):
+    sec = get_object_or_404(MeasurementSection, id=section_id)
+    data = _payload(request)
+    next_order = (sec.rows.count() or 0) + 1
+    row = MeasurementRow.objects.create(
+        section=sec,
+        serial_no=(data.get('serial_no') or '').strip(),
+        particulars=(data.get('particulars') or '').strip(),
+        nos_1=_dec(data.get('nos_1'), Decimal('1')),
+        nos_2=_dec(data.get('nos_2'), Decimal('1')),
+        length=_dec(data.get('length'), None),
+        breadth=_dec(data.get('breadth'), None),
+        height=_dec(data.get('height'), None),
+        remark=(data.get('remark') or '').strip(),
+        order=next_order,
+    )
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'row': {'id': row.id, 'quantity': f'{row.quantity:.2f}'},
+            'section_total': f'{sec.total_quantity:.2f}',
+            'summary': _bill_summary_dict(sec.bill),
+        })
+    return redirect(f"{reverse('billing:bill_detail', args=[sec.bill_id])}?tab=measurement")
+
+
+@billing_login_required
+@require_POST
+def measurement_row_update(request, row_id):
+    row = get_object_or_404(MeasurementRow, id=row_id)
+    data = _payload(request)
+
+    if 'serial_no' in data:
+        row.serial_no = str(data.get('serial_no') or '').strip()
+    if 'particulars' in data:
+        row.particulars = str(data.get('particulars') or '').strip()
+    if 'nos_1' in data:
+        row.nos_1 = _dec(data.get('nos_1'), None)
+    if 'nos_2' in data:
+        row.nos_2 = _dec(data.get('nos_2'), None)
+    if 'length' in data:
+        row.length = _dec(data.get('length'), None)
+    if 'breadth' in data:
+        row.breadth = _dec(data.get('breadth'), None)
+    if 'height' in data:
+        row.height = _dec(data.get('height'), None)
+    if 'remark' in data:
+        row.remark = str(data.get('remark') or '').strip()
+    row.save()
+
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'row': {'id': row.id, 'quantity': f'{row.quantity:.2f}'},
+            'section_total': f'{row.section.total_quantity:.2f}',
+            'summary': _bill_summary_dict(row.section.bill),
+        })
+    return redirect(f"{reverse('billing:bill_detail', args=[row.section.bill_id])}?tab=measurement")
+
+
+@billing_login_required
+@require_POST
+def measurement_row_delete(request, row_id):
+    row = get_object_or_404(MeasurementRow, id=row_id)
+    sec = row.section
+    bill = sec.bill
+    row.delete()
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'section_total': f'{sec.total_quantity:.2f}',
+            'summary': _bill_summary_dict(bill),
+        })
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=measurement")
+
+
+# ----------------- SARIYA (STEEL) SECTIONS & ROWS -----------------
+
+@billing_login_required
+@require_POST
+def steel_section_add(request, bill_id):
+    bill = get_object_or_404(Bill, id=bill_id)
+    data = _payload(request)
+    next_num = (bill.steel_sections.count() or 0) + 1
+    title = (data.get('title') or f'Steel Section {next_num}').strip()
+    SteelSection.objects.create(
+        bill=bill,
+        serial_no=int(data.get('serial_no') or next_num),
+        title=title,
+        order=next_num,
+    )
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=sariya")
+
+
+@billing_login_required
+@require_POST
+def steel_section_update(request, section_id):
+    sec = get_object_or_404(SteelSection, id=section_id)
+    data = _payload(request)
+    if 'title' in data and str(data.get('title')).strip():
+        sec.title = str(data.get('title')).strip()
+    if 'serial_no' in data and str(data.get('serial_no')).strip():
+        try:
+            sec.serial_no = int(data.get('serial_no'))
+        except ValueError:
+            pass
+    sec.save()
+    if _is_ajax(request):
+        return JsonResponse({'ok': True, 'title': sec.title})
+    return redirect(f"{reverse('billing:bill_detail', args=[sec.bill_id])}?tab=sariya")
+
+
+@billing_login_required
+@require_POST
+def steel_section_delete(request, section_id):
+    sec = get_object_or_404(SteelSection, id=section_id)
+    bill_id = sec.bill_id
+    sec.delete()
+    return redirect(f"{reverse('billing:bill_detail', args=[bill_id])}?tab=sariya")
+
+
+@billing_login_required
+@require_POST
+def steel_section_send_to_abstract(request, section_id):
+    sec = get_object_or_404(SteelSection, id=section_id)
+    bill = sec.bill
+    unit = (request.POST.get('unit') or 'Kg').strip()
+    source_type = AbstractItem.SOURCE_SARIYA_MT if unit.upper() == 'MT' else AbstractItem.SOURCE_SARIYA_KG
+    next_order = (bill.abstract_items.count() or 0) + 1
+    AbstractItem.objects.create(
+        bill=bill,
+        serial_no=str(next_order),
+        description=f'Steel Work — {sec.title}',
+        unit=unit,
+        source_type=source_type,
+        steel_section=sec,
+        round_quantity=True,
+        rate=Decimal('0'),
+        order=next_order,
+    )
+    messages.success(request, f'Added "Steel Work — {sec.title}" ({unit}) to Abstract Sheet.')
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=abstract")
+
+
+@billing_login_required
+@require_POST
+def steel_row_add(request, section_id):
+    sec = get_object_or_404(SteelSection, id=section_id)
+    data = _payload(request)
+    next_order = (sec.rows.count() or 0) + 1
+    calc_nos = str(data.get('calc_nos') or '').strip()
+    no_of_bars = _dec(data.get('no_of_bars'), None)
+    if no_of_bars is None and calc_nos:
+        no_of_bars = parse_calc_nos(calc_nos) or Decimal('0')
+    if no_of_bars is None:
+        no_of_bars = Decimal('0')
+
+    dia = int(data.get('diameter') or 10)
+    if dia not in STEEL_DIAMETERS:
+        dia = 10
+
+    row = SteelRow.objects.create(
+        section=sec,
+        serial_no=(data.get('serial_no') or '').strip(),
+        description=(data.get('description') or '').strip(),
+        diameter=dia,
+        calc_nos=calc_nos,
+        shape=(data.get('shape') or '').strip(),
+        no_of_bars=no_of_bars,
+        cutting_length=_dec(data.get('cutting_length'), Decimal('0')),
+        order=next_order,
+    )
+    if _is_ajax(request):
+        return JsonResponse(_steel_row_json(row))
+    return redirect(f"{reverse('billing:bill_detail', args=[sec.bill_id])}?tab=sariya")
+
+
+@billing_login_required
+@require_POST
+def steel_row_update(request, row_id):
+    row = get_object_or_404(SteelRow, id=row_id)
+    data = _payload(request)
+
+    if 'serial_no' in data:
+        row.serial_no = str(data.get('serial_no') or '').strip()
+    if 'description' in data:
+        row.description = str(data.get('description') or '').strip()
+    if 'diameter' in data:
+        try:
+            d = int(data.get('diameter'))
+            if d in STEEL_DIAMETERS:
+                row.diameter = d
+        except (ValueError, TypeError):
+            pass
+    if 'calc_nos' in data:
+        row.calc_nos = str(data.get('calc_nos') or '').strip()
+        if 'no_of_bars' not in data:
+            parsed = parse_calc_nos(row.calc_nos)
+            if parsed is not None:
+                row.no_of_bars = parsed
+    if 'no_of_bars' in data:
+        row.no_of_bars = _dec(data.get('no_of_bars'), Decimal('0'))
+    if 'shape' in data:
+        row.shape = str(data.get('shape') or '').strip()
+    if 'cutting_length' in data:
+        row.cutting_length = _dec(data.get('cutting_length'), Decimal('0'))
+    row.save()
+
+    if _is_ajax(request):
+        return JsonResponse(_steel_row_json(row))
+    return redirect(f"{reverse('billing:bill_detail', args=[row.section.bill_id])}?tab=sariya")
+
+
+@billing_login_required
+@require_POST
+def steel_row_delete(request, row_id):
+    row = get_object_or_404(SteelRow, id=row_id)
+    sec = row.section
+    bill = sec.bill
+    row.delete()
+    if _is_ajax(request):
+        sec_weights = sec.weights_by_dia
+        return JsonResponse({
+            'ok': True,
+            'section_weights': {str(d): f'{sec_weights[d]:.2f}' for d in STEEL_DIAMETERS},
+            'section_total': f'{sec.total_weight:.2f}',
+            'bill_weights': {str(d): f'{bill.steel_weights_by_dia[d]:.2f}' for d in STEEL_DIAMETERS},
+            'summary': _bill_summary_dict(bill),
+        })
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=sariya")
+
+
+def _steel_row_json(row: SteelRow) -> dict:
+    sec = row.section
+    bill = sec.bill
+    row_weights = row.weights_by_dia
+    sec_weights = sec.weights_by_dia
+    bill_weights = bill.steel_weights_by_dia
+    return {
+        'ok': True,
+        'row': {
+            'id': row.id,
+            'no_of_bars': f'{row.no_of_bars:g}',
+            'total_cutting_length': f'{row.total_cutting_length:.2f}',
+            'weights': {str(d): f'{row_weights[d]:.2f}' if row_weights[d] else '' for d in STEEL_DIAMETERS},
+        },
+        'section_weights': {str(d): f'{sec_weights[d]:.2f}' for d in STEEL_DIAMETERS},
+        'section_total': f'{sec.total_weight:.2f}',
+        'bill_weights': {str(d): f'{bill_weights[d]:.2f}' for d in STEEL_DIAMETERS},
+        'summary': _bill_summary_dict(bill),
+    }
+
+
+@billing_login_required
+def user_list(request):
+    if not request.user.is_staff:
+        return HttpResponseForbidden('Staff access required to manage users.')
+
+    User = get_user_model()
+    if request.method == 'POST':
+        form = UserCreationForm(request.POST)
+        if form.is_valid():
+            new_user = form.save(commit=False)
+            new_user.is_staff = request.POST.get('is_staff') == 'on'
+            new_user.save()
+            messages.success(request, f'Created user "{new_user.username}".')
+            return redirect('billing:user_list')
+    else:
+        form = UserCreationForm()
+
+    users = User.objects.all().order_by('-is_staff', 'username')
+    return render(request, 'billing/user_list.html', {'users': users, 'form': form})
+
+
+@billing_login_required
+@require_POST
+def user_toggle_active(request, user_id):
+    if not request.user.is_staff:
+        return HttpResponseForbidden('Staff access required to manage users.')
+
+    User = get_user_model()
+    target = get_object_or_404(User, id=user_id)
+    if target.id == request.user.id:
+        messages.error(request, 'You cannot deactivate your own active account.')
+        return redirect('billing:user_list')
+
+    target.is_active = not target.is_active
+    target.save(update_fields=['is_active'])
+    state = 'activated' if target.is_active else 'deactivated'
+    messages.success(request, f'User "{target.username}" {state}.')
+    return redirect('billing:user_list')
+
+
+@billing_login_required
+def public_site_manager(request):
+    """Manage client inquiries, featured portfolio projects, and customer reviews."""
+    inquiries = ClientInquiry.objects.all()
+    projects = ShowcaseProject.objects.all()
+    reviews = ClientReview.objects.all()
+    return render(
+        request,
+        'billing/public_site_manager.html',
+        {
+            'inquiries': inquiries,
+            'new_inquiries_count': inquiries.filter(status=ClientInquiry.STATUS_NEW).count(),
+            'status_choices': ClientInquiry.STATUS_CHOICES,
+            'projects': projects,
+            'reviews': reviews,
+            'project_form': ShowcaseProjectForm(),
+            'review_form': ClientReviewForm(),
+            'company': CompanyProfile.get_default(),
+        },
+    )
+
+
+@billing_login_required
+@require_POST
+def inquiry_update_status(request, inquiry_id):
+    inquiry = get_object_or_404(ClientInquiry, id=inquiry_id)
+    status = request.POST.get('status', '')
+    valid_statuses = {choice[0] for choice in ClientInquiry.STATUS_CHOICES}
+    if status in valid_statuses:
+        inquiry.status = status
+        inquiry.save(update_fields=['status'])
+        messages.success(request, f'Updated inquiry from "{inquiry.name}" to {inquiry.get_status_display()}.')
+    return redirect('billing:public_site_manager')
+
+
+@billing_login_required
+@require_POST
+def inquiry_delete(request, inquiry_id):
+    inquiry = get_object_or_404(ClientInquiry, id=inquiry_id)
+    name = inquiry.name
+    inquiry.delete()
+    messages.success(request, f'Deleted inquiry from "{name}".')
+    return redirect('billing:public_site_manager')
+
+
+@billing_login_required
+@require_POST
+def showcase_project_add(request):
+    form = ShowcaseProjectForm(request.POST)
+    if form.is_valid():
+        project = form.save()
+        messages.success(request, f'Added featured project "{project.title}".')
+    else:
+        messages.error(request, 'Could not add project. Please check required fields.')
+    return redirect('billing:public_site_manager')
+
+
+@billing_login_required
+@require_POST
+def showcase_project_delete(request, project_id):
+    project = get_object_or_404(ShowcaseProject, id=project_id)
+    title = project.title
+    project.delete()
+    messages.success(request, f'Removed project "{title}".')
+    return redirect('billing:public_site_manager')
+
+
+@billing_login_required
+@require_POST
+def client_review_add(request):
+    form = ClientReviewForm(request.POST)
+    if form.is_valid():
+        review = form.save()
+        messages.success(request, f'Added review from "{review.client_name}".')
+    else:
+        messages.error(request, 'Could not add review. Please check required fields.')
+    return redirect('billing:public_site_manager')
+
+
+@billing_login_required
+@require_POST
+def client_review_delete(request, review_id):
+    review = get_object_or_404(ClientReview, id=review_id)
+    name = review.client_name
+    review.delete()
+    messages.success(request, f'Removed review from "{name}".')
+    return redirect('billing:public_site_manager')
+

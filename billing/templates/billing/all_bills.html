@@ -1,0 +1,102 @@
+{% extends "billing/base.html" %}
+{% load billing_extras %}
+
+{% block title %}All Bills Register — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="flex-row justify-between" style="margin-bottom: 18px;">
+  <div>
+    <h1 style="margin: 0; font-size: 22px;">All R.A. Bills Register</h1>
+    <p class="text-muted" style="margin: 3px 0 0;">
+      Combined register across all work sites • <a href="{% url 'billing:dashboard' %}" style="color: var(--primary);">Switch to Work Sites View</a>
+    </p>
+  </div>
+  <div class="flex-row">
+    <a href="{% url 'billing:work_site_create' %}" class="btn">+ New Work Site</a>
+    <a href="{% url 'billing:bill_create' %}" class="btn btn-accent">+ New R.A. Bill</a>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">Bills ({{ bills|length }}) — Total ₹ {{ total_billed|inr }}</h2>
+    <form method="get" class="flex-row" style="margin: 0;">
+      <select name="site" style="padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px;">
+        <option value="">All Work Sites</option>
+        {% for s in sites %}
+          <option value="{{ s.id }}" {% if selected_site_id == s.id|stringformat:"s" %}selected{% endif %}>{{ s.client_name }} — {{ s.name }}</option>
+        {% endfor %}
+      </select>
+      <input type="text" name="q" value="{{ query }}" placeholder="Search client, building, bill no..." style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 220px;">
+      <button type="submit" class="btn btn-sm">Filter</button>
+      {% if query or selected_site_id %}
+        <a href="{% url 'billing:all_bills' %}" class="btn btn-sm">Clear</a>
+      {% endif %}
+    </form>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th>Work Site</th>
+          <th>Bill No.</th>
+          <th>Client / Company</th>
+          <th>Building / Project</th>
+          <th>Date</th>
+          <th>Subtotal (₹)</th>
+          <th>GST (₹)</th>
+          <th>Grand Total (₹)</th>
+          <th>Steel (Kg)</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for bill in bills %}
+          <tr>
+            <td>
+              {% if bill.work_site %}
+                <a href="{% url 'billing:work_site_detail' bill.work_site.id %}" class="pill pill-link" style="text-decoration: none;">
+                  {{ bill.work_site.name }}
+                </a>
+              {% else %}
+                <span class="text-muted">—</span>
+              {% endif %}
+            </td>
+            <td class="fw-bold">
+              <a href="{% url 'billing:bill_detail' bill.id %}" style="color: var(--primary); text-decoration: none;">
+                {{ bill.bill_number }}
+              </a>
+            </td>
+            <td>{{ bill.client_name }}</td>
+            <td>{{ bill.building_name }}</td>
+            <td class="text-center">{{ bill.bill_date|date:"d-m-Y" }}</td>
+            <td class="text-right num">{{ bill.subtotal_amount|inr }}</td>
+            <td class="text-right num">{{ bill.sgst_amount|add:bill.cgst_amount|inr }}</td>
+            <td class="text-right num fw-bold">₹ {{ bill.grand_total|inr }}</td>
+            <td class="text-right num">{{ bill.total_steel_weight_kg|inr }}</td>
+            <td>
+              <div class="flex-row" style="gap: 5px; justify-content: center;">
+                <a href="{% url 'billing:bill_detail' bill.id %}" class="btn btn-primary btn-xs">Open</a>
+                <a href="{% url 'billing:bill_print' bill.id %}" class="btn btn-xs" target="_blank">Print</a>
+                <a href="{% url 'billing:bill_export_excel' bill.id %}" class="btn btn-success btn-xs">.xlsx</a>
+                <form method="post" action="{% url 'billing:bill_duplicate' bill.id %}" style="margin: 0;">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-xs">Next RA</button>
+                </form>
+                <form method="post" action="{% url 'billing:bill_delete' bill.id %}" style="margin: 0;" onsubmit="return confirm('Delete {{ bill.bill_number|escapejs }}?');">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-danger btn-xs">Del</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="10" class="text-center text-muted" style="padding: 28px;">No matching R.A. bills found.</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

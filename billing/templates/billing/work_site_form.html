@@ -1,0 +1,40 @@
+{% extends "billing/base.html" %}
+
+{% block title %}{% if is_edit %}Edit {{ site.name }}{% else %}New Work Site{% endif %} — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="card" style="max-width: 780px; margin: 0 auto;">
+  <div class="card-header">
+    <h2 class="card-title">{% if is_edit %}Edit Work Site{% else %}Create New Work Site{% endif %}</h2>
+    {% if is_edit %}
+      <a href="{% url 'billing:work_site_detail' site.id %}" class="btn btn-sm">Back to Site</a>
+    {% else %}
+      <a href="{% url 'billing:dashboard' %}" class="btn btn-sm">Back to Work Sites</a>
+    {% endif %}
+  </div>
+  <div class="card-body">
+    <form method="post">
+      {% csrf_token %}
+      <div class="form-grid">
+        {% for field in form %}
+          <div class="form-group" {% if field.name == 'location' or field.name == 'notes' %}style="grid-column: 1 / -1;"{% endif %}>
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {% if field.errors %}
+              <small class="text-danger">{{ field.errors|join:", " }}</small>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </div>
+      <div class="flex-row" style="margin-top: 18px;">
+        <button type="submit" class="btn btn-accent">{% if is_edit %}Update Work Site{% else %}Create Work Site{% endif %}</button>
+        {% if is_edit %}
+          <a href="{% url 'billing:work_site_detail' site.id %}" class="btn">Cancel</a>
+        {% else %}
+          <a href="{% url 'billing:dashboard' %}" class="btn">Cancel</a>
+        {% endif %}
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,608 @@
+import ast
+import operator
+import re
+from decimal import Decimal, ROUND_HALF_UP
+
+from django.db import models
+from django.utils import timezone
+
+
+STEEL_DIAMETERS = [8, 10, 12, 16, 20, 25, 28, 32]
+
+STEEL_UNIT_WEIGHTS = {
+    8: Decimal('0.395'),
+    10: Decimal('0.62'),
+    12: Decimal('0.89'),
+    16: Decimal('1.58'),
+    20: Decimal('2.47'),
+    25: Decimal('3.858'),
+    28: Decimal('4.839'),
+    32: Decimal('6.32'),
+}
+
+_SAFE_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+}
+
+
+def parse_calc_nos(expr: str) -> Decimal | None:
+    """Safely evaluate bar-count expressions like '16x10' or '10x17 + 4'."""
+    if not expr or not str(expr).strip():
+        return None
+    cleaned = str(expr).strip().replace('×', '*').replace('x', '*').replace('X', '*')
+    try:
+        tree = ast.parse(cleaned, mode='eval')
+    except SyntaxError:
+        return None
+
+    def _eval(node):
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return Decimal(str(node.value))
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            val = _eval(node.operand)
+            return val if isinstance(node.op, ast.UAdd) else -val
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPS:
+            left = _eval(node.left)
+            right = _eval(node.right)
+            if isinstance(node.op, ast.Div) and right == 0:
+                raise ValueError('Division by zero')
+            return _SAFE_OPS[type(node.op)](left, right)
+        raise ValueError('Unsupported expression')
+
+    try:
+        result = _eval(tree)
+        return result.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) if result % 1 else result.quantize(Decimal('1'))
+    except (ValueError, ArithmeticError):
+        return None
+
+
+def quantize_2(val: Decimal) -> Decimal:
+    return Decimal(val).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+
+class CompanyProfile(models.Model):
+    """Default contractor details printed at the top of every sheet."""
+
+    name = models.CharField(max_length=200, default='MALLICK CONSTRUCTION')
+    tagline = models.CharField(max_length=200, default='Engineer & Contractor')
+    address = models.CharField(
+        max_length=350,
+        default='Mana, word no. 15 Block -18, H No. 152, Mana Camp, Raipur Chhattisgarh 492005',
+    )
+    phone = models.CharField(max_length=100, default='8085407804, 7797775199')
+    email = models.CharField(max_length=150, default='Parikshitmallicxxx@gamil.com')
+    gstin = models.CharField(max_length=50, blank=True, default='')
+    years_experience = models.PositiveIntegerField('Years of Experience', default=12)
+    projects_completed = models.PositiveIntegerField('Projects Delivered', default=45)
+    service_area = models.CharField('Service Area', max_length=200, default='Raipur & Across Chhattisgarh')
+    about_summary = models.TextField(
+        'Public Company Bio',
+        blank=True,
+        default=(
+            'Mallick Construction is a Raipur-based civil engineering and contracting firm delivering '
+            'industrial sheds, commercial buildings, RCC structures, and precision bar-bending steel work '
+            'with transparent measurement-backed billing and on-schedule execution.'
+        ),
+    )
+
+    class Meta:
+        verbose_name = 'Company Profile'
+        verbose_name_plural = 'Company Profile'
+
+    def __str__(self) -> str:
+        return self.name
+
+    @classmethod
+    def get_default(cls) -> 'CompanyProfile':
+        profile = cls.objects.first()
+        if profile is None:
+            profile = cls.objects.create()
+        return profile
+
+
+class WorkSite(models.Model):
+    """A construction work site / project grouping multiple R.A. Bills."""
+
+    STATUS_ACTIVE = 'ACTIVE'
+    STATUS_COMPLETED = 'COMPLETED'
+    STATUS_ON_HOLD = 'ON_HOLD'
+    STATUS_CHOICES = [
+        (STATUS_ACTIVE, 'Active'),
+        (STATUS_COMPLETED, 'Completed'),
+        (STATUS_ON_HOLD, 'On Hold'),
+    ]
+
+    name = models.CharField('Work Site / Building Name', max_length=200)
+    site_code = models.CharField('Site Code', max_length=50, blank=True, default='')
+    client_name = models.CharField('Client / Company Name', max_length=200)
+    location = models.CharField('Site Location / Address', max_length=300, blank=True, default='')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_ACTIVE)
+    default_sgst_rate = models.DecimalField('Default S GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))
+    default_cgst_rate = models.DecimalField('Default C GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))
+    notes = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['status', '-updated_at', 'name']
+
+    def __str__(self) -> str:
+        if self.site_code:
+            return f'[{self.site_code}] {self.client_name} — {self.name}'
+        return f'{self.client_name} — {self.name}'
+
+    @property
+    def total_subtotal(self) -> Decimal:
+        return sum((b.subtotal_amount for b in self.bills.all()), Decimal('0.00'))
+
+    @property
+    def total_gst(self) -> Decimal:
+        return sum((b.sgst_amount + b.cgst_amount for b in self.bills.all()), Decimal('0.00'))
+
+    @property
+    def total_billed(self) -> Decimal:
+        return sum((b.grand_total for b in self.bills.all()), Decimal('0.00'))
+
+    @property
+    def total_steel_weight_kg(self) -> Decimal:
+        return sum((b.total_steel_weight_kg for b in self.bills.all()), Decimal('0'))
+
+    @property
+    def total_steel_weight_mt(self) -> Decimal:
+        return self.total_steel_weight_kg / Decimal('1000')
+
+    @property
+    def latest_bill(self):
+        return self.bills.order_by('-bill_date', '-id').first()
+
+    def get_site_prefix(self) -> str:
+        """Return a short uppercase site code for dynamic R.A. Bill numbering."""
+        if self.site_code and self.site_code.strip():
+            cleaned = re.sub(r'[^A-Za-z0-9-]+', '-', self.site_code.strip().upper()).strip('-')
+            if cleaned:
+                return cleaned
+        tokens = re.findall(r'[A-Za-z0-9]+', (self.name or '').upper())
+        if not tokens:
+            return 'SITE'
+        joined = '-'.join(tokens)
+        if len(joined) <= 12:
+            return joined
+        compact = f'{tokens[0][:4]}-' + ''.join(t[0] for t in tokens[1:])
+        return compact[:12].strip('-')
+
+    def suggest_next_bill_number(self, bill_date=None) -> str:
+        """Generate dynamic site+year RA bill number like 'RW-02/2026/RA-01'."""
+        target_date = bill_date or timezone.localdate()
+        year = target_date.year
+        year_bills = self.bills.filter(bill_date__year=year)
+
+        max_seq = 0
+        for bno in year_bills.values_list('bill_number', flat=True):
+            if not bno:
+                continue
+            m = re.search(r'RA[-.\s/]*(\d+)', bno, re.IGNORECASE)
+            if not m:
+                m = re.search(r'(?:No\.?\s*)(\d+)\s*$', bno, re.IGNORECASE)
+            if m:
+                max_seq = max(max_seq, int(m.group(1)))
+
+        seq = max(year_bills.count() + 1, max_seq + 1)
+        prefix = self.get_site_prefix()
+        candidate = f'{prefix}/{year}/RA-{seq:02d}'
+        while self.bills.filter(bill_number=candidate).exists():
+            seq += 1
+            candidate = f'{prefix}/{year}/RA-{seq:02d}'
+        return candidate
+
+    @classmethod
+    def suggest_bill_number(cls, work_site=None, building_name: str = '', client_name: str = '', bill_date=None) -> str:
+        if work_site is not None:
+            return work_site.suggest_next_bill_number(bill_date=bill_date)
+        year = (bill_date or timezone.localdate()).year
+        tokens = re.findall(r'[A-Za-z0-9]+', (building_name or client_name or 'MC').upper())
+        prefix = '-'.join(tokens)[:12].strip('-') if tokens else 'MC'
+        return f'{prefix}/{year}/RA-01'
+
+    @classmethod
+    def get_or_create_for_names(cls, client_name: str, building_name: str) -> 'WorkSite':
+        c_clean = (client_name or 'Client').strip()
+        b_clean = (building_name or 'Work Site').strip()
+        existing = cls.objects.filter(client_name__iexact=c_clean, name__iexact=b_clean).first()
+        if existing:
+            return existing
+        return cls.objects.create(client_name=c_clean, name=b_clean)
+
+
+class Bill(models.Model):
+    """A construction Running Account (R.A.) Bill with Abstract, Measurement, and Sariya sheets."""
+
+    work_site = models.ForeignKey(
+        WorkSite,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='bills',
+        verbose_name='Work Site',
+    )
+    contractor_name = models.CharField(max_length=200, default='MALLICK CONSTRUCTION')
+    contractor_tagline = models.CharField(max_length=200, default='Engineer & Contractor')
+    contractor_address = models.CharField(
+        max_length=350,
+        default='Mana, word no. 15 Block -18, H No. 152, Mana Camp, Raipur Chhattisgarh 492005',
+    )
+    contractor_phone = models.CharField(max_length=100, default='8085407804, 7797775199')
+    contractor_email = models.CharField(max_length=150, default='Parikshitmallicxxx@gamil.com')
+    contractor_gstin = models.CharField(max_length=50, blank=True, default='')
+
+    client_name = models.CharField('Name of the Company', max_length=200)
+    building_name = models.CharField('Building / Project', max_length=200)
+    bill_number = models.CharField('R.A. Bill No.', max_length=100, blank=True, default='')
+    bill_date = models.DateField(default=timezone.localdate)
+
+    sgst_rate = models.DecimalField('S GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))
+    cgst_rate = models.DecimalField('C GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))
+    apply_tds = models.BooleanField('Deduct 1% TDS', default=False)
+    notes = models.TextField(blank=True, default='')
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-bill_date', '-id']
+
+    def save(self, *args, **kwargs):
+        if not (self.bill_number or '').strip():
+            self.bill_number = WorkSite.suggest_bill_number(
+                work_site=self.work_site,
+                building_name=self.building_name,
+                client_name=self.client_name,
+                bill_date=self.bill_date,
+            )
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f'{self.client_name} — {self.building_name} ({self.bill_number})'
+
+    @property
+    def subtotal_amount(self) -> Decimal:
+        total = Decimal('0.00')
+        for item in self.abstract_items.all():
+            total += item.amount
+        return total
+
+    @property
+    def sgst_amount(self) -> Decimal:
+        return (self.subtotal_amount * self.sgst_rate) / Decimal('100')
+
+    @property
+    def cgst_amount(self) -> Decimal:
+        return (self.subtotal_amount * self.cgst_rate) / Decimal('100')
+
+    @property
+    def grand_total(self) -> Decimal:
+        return self.subtotal_amount + self.sgst_amount + self.cgst_amount
+
+    TDS_RATE = Decimal('1.00')
+
+    @property
+    def tds_amount(self) -> Decimal:
+        if not self.apply_tds:
+            return Decimal('0.00')
+        return (self.subtotal_amount * self.TDS_RATE) / Decimal('100')
+
+    @property
+    def net_payable(self) -> Decimal:
+        return self.grand_total - self.tds_amount
+
+    @property
+    def total_measurement_qty(self) -> Decimal:
+        total = Decimal('0')
+        for sec in self.measurement_sections.all():
+            total += sec.total_quantity
+        return total
+
+    @property
+    def steel_weights_by_dia(self) -> dict[int, Decimal]:
+        totals = {d: Decimal('0') for d in STEEL_DIAMETERS}
+        for sec in self.steel_sections.all():
+            sec_weights = sec.weights_by_dia
+            for d in STEEL_DIAMETERS:
+                totals[d] += sec_weights[d]
+        return totals
+
+    @property
+    def total_steel_weight_kg(self) -> Decimal:
+        return sum(self.steel_weights_by_dia.values(), Decimal('0'))
+
+    @property
+    def total_steel_weight_mt(self) -> Decimal:
+        return self.total_steel_weight_kg / Decimal('1000')
+
+
+class MeasurementSection(models.Model):
+    """A named section on the MEASUREMENT sheet (e.g., Building C 76, Bathroom & Servent Room)."""
+
+    bill = models.ForeignKey(Bill, on_delete=models.CASCADE, related_name='measurement_sections')
+    serial_no = models.PositiveIntegerField(default=1)
+    title = models.CharField(max_length=250)
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self) -> str:
+        return f'{self.title} ({self.bill.bill_number})'
+
+    @property
+    def total_quantity(self) -> Decimal:
+        return sum((row.quantity for row in self.rows.all()), Decimal('0'))
+
+
+class MeasurementRow(models.Model):
+    """A single measurement entry: Quantity = Nos1 * Nos2 * Length * Breadth * Height."""
+
+    section = models.ForeignKey(MeasurementSection, on_delete=models.CASCADE, related_name='rows')
+    serial_no = models.CharField(max_length=20, blank=True, default='')
+    particulars = models.CharField(max_length=250, blank=True, default='')
+    nos_1 = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True, default=Decimal('1'))
+    nos_2 = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True, default=Decimal('1'))
+    length = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
+    breadth = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
+    height = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
+    remark = models.CharField(max_length=250, blank=True, default='')
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self) -> str:
+        return self.particulars or f'Row {self.pk}'
+
+    @property
+    def quantity(self) -> Decimal:
+        dims = [self.length, self.breadth, self.height]
+        if all(d is None for d in dims):
+            return Decimal('0')
+        qty = Decimal('1')
+        for val in (self.nos_1, self.nos_2, self.length, self.breadth, self.height):
+            if val is not None:
+                qty *= val
+        return qty
+
+
+class SteelSection(models.Model):
+    """A named section on the SARIYA sheet (e.g., Steel 3.6, Steel 6.9)."""
+
+    bill = models.ForeignKey(Bill, on_delete=models.CASCADE, related_name='steel_sections')
+    serial_no = models.PositiveIntegerField(default=1)
+    title = models.CharField(max_length=200)
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self) -> str:
+        return f'{self.serial_no}. {self.title}'
+
+    @property
+    def weights_by_dia(self) -> dict[int, Decimal]:
+        totals = {d: Decimal('0') for d in STEEL_DIAMETERS}
+        for row in self.rows.all():
+            if row.diameter in totals:
+                totals[row.diameter] += row.weight
+        return totals
+
+    @property
+    def total_weight(self) -> Decimal:
+        return sum(self.weights_by_dia.values(), Decimal('0'))
+
+
+class SteelRow(models.Model):
+    """A Bar Bending Schedule (SARIYA) row calculating total cutting length and diameter weight."""
+
+    DIA_CHOICES = [(d, f'{d} mm') for d in STEEL_DIAMETERS]
+
+    section = models.ForeignKey(SteelSection, on_delete=models.CASCADE, related_name='rows')
+    serial_no = models.CharField(max_length=20, blank=True, default='')
+    description = models.CharField(max_length=250, blank=True, default='')
+    diameter = models.IntegerField('Dia / MM', choices=DIA_CHOICES, default=10)
+    calc_nos = models.CharField('Calculation Of Nos', max_length=100, blank=True, default='')
+    shape = models.CharField(max_length=100, blank=True, default='')
+    no_of_bars = models.DecimalField('No. Bar', max_digits=12, decimal_places=3, default=Decimal('0'))
+    cutting_length = models.DecimalField('Cutting Length', max_digits=12, decimal_places=4, default=Decimal('0'))
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self) -> str:
+        return f'{self.description or "Bar"} ({self.diameter}mm)'
+
+    def save(self, *args, **kwargs):
+        if (self.no_of_bars is None or self.no_of_bars == 0) and self.calc_nos:
+            parsed = parse_calc_nos(self.calc_nos)
+            if parsed is not None:
+                self.no_of_bars = parsed
+        super().save(*args, **kwargs)
+
+    @property
+    def total_cutting_length(self) -> Decimal:
+        bars = self.no_of_bars or Decimal('0')
+        cl = self.cutting_length or Decimal('0')
+        return bars * cl
+
+    @property
+    def unit_weight(self) -> Decimal:
+        return STEEL_UNIT_WEIGHTS.get(self.diameter, Decimal('0'))
+
+    @property
+    def weight(self) -> Decimal:
+        return self.total_cutting_length * self.unit_weight
+
+    @property
+    def weights_by_dia(self) -> dict[int, Decimal]:
+        w = self.weight
+        return {d: (w if d == self.diameter else Decimal('0')) for d in STEEL_DIAMETERS}
+
+
+class AbstractItem(models.Model):
+    """A line item on the ABSTRACT SHEET."""
+
+    SOURCE_MANUAL = 'MANUAL'
+    SOURCE_MEASUREMENT = 'MEASUREMENT'
+    SOURCE_SARIYA_KG = 'SARIYA_KG'
+    SOURCE_SARIYA_MT = 'SARIYA_MT'
+    SOURCE_CHOICES = [
+        (SOURCE_MANUAL, 'Manual Quantity'),
+        (SOURCE_MEASUREMENT, 'From Measurement Section'),
+        (SOURCE_SARIYA_KG, 'From Sariya Total (Kg)'),
+        (SOURCE_SARIYA_MT, 'From Sariya Total (MT)'),
+    ]
+
+    bill = models.ForeignKey(Bill, on_delete=models.CASCADE, related_name='abstract_items')
+    serial_no = models.CharField(max_length=20, blank=True, default='')
+    description = models.CharField(max_length=250)
+    unit = models.CharField(max_length=50, blank=True, default='')
+
+    source_type = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_MANUAL)
+    measurement_section = models.ForeignKey(
+        MeasurementSection,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='abstract_items',
+    )
+    steel_section = models.ForeignKey(
+        SteelSection,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='abstract_items',
+    )
+    round_quantity = models.BooleanField(default=True)
+
+    manual_quantity = models.DecimalField(max_digits=14, decimal_places=4, default=Decimal('0'))
+    rate = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0'))
+    remark = models.CharField(max_length=250, blank=True, default='')
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self) -> str:
+        return f'{self.description} ({self.bill.bill_number})'
+
+    @property
+    def quantity(self) -> Decimal:
+        if self.source_type == self.SOURCE_MEASUREMENT and self.measurement_section is not None:
+            qty = self.measurement_section.total_quantity
+        elif self.source_type == self.SOURCE_SARIYA_KG:
+            qty = self.steel_section.total_weight if self.steel_section is not None else self.bill.total_steel_weight_kg
+        elif self.source_type == self.SOURCE_SARIYA_MT:
+            kg = self.steel_section.total_weight if self.steel_section is not None else self.bill.total_steel_weight_kg
+            qty = kg / Decimal('1000')
+        else:
+            qty = self.manual_quantity or Decimal('0')
+
+        if self.round_quantity:
+            return quantize_2(qty)
+        return qty
+
+    @property
+    def amount(self) -> Decimal:
+        return self.quantity * (self.rate or Decimal('0'))
+
+
+class ShowcaseProject(models.Model):
+    """Featured project / work experience displayed on the public client landing page."""
+
+    CATEGORY_COMMERCIAL = 'COMMERCIAL'
+    CATEGORY_INDUSTRIAL = 'INDUSTRIAL'
+    CATEGORY_RESIDENTIAL = 'RESIDENTIAL'
+    CATEGORY_INFRASTRUCTURE = 'INFRASTRUCTURE'
+    CATEGORY_CHOICES = [
+        (CATEGORY_COMMERCIAL, 'Commercial Building'),
+        (CATEGORY_INDUSTRIAL, 'Industrial & Warehouse'),
+        (CATEGORY_RESIDENTIAL, 'Residential Complex'),
+        (CATEGORY_INFRASTRUCTURE, 'Civil & Structural'),
+    ]
+
+    title = models.CharField(max_length=200)
+    client_name = models.CharField(max_length=200, blank=True, default='')
+    location = models.CharField(max_length=200, blank=True, default='')
+    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, default=CATEGORY_COMMERCIAL)
+    completion_year = models.CharField(max_length=20, blank=True, default='')
+    area_or_scope = models.CharField('Scope / Built-up Area', max_length=120, blank=True, default='')
+    summary = models.TextField(blank=True, default='')
+    image_filename = models.CharField(max_length=200, blank=True, default='')
+    is_featured = models.BooleanField(default=True)
+    display_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['display_order', '-id']
+
+    def __str__(self) -> str:
+        return f'{self.title} ({self.client_name or self.get_category_display()})'
+
+
+class ClientReview(models.Model):
+    """Verified client review / testimonial displayed on the public landing page."""
+
+    client_name = models.CharField(max_length=150)
+    company_or_role = models.CharField('Company / Designation', max_length=200, blank=True, default='')
+    project_name = models.CharField(max_length=200, blank=True, default='')
+    rating = models.PositiveSmallIntegerField(default=5)
+    quote = models.TextField()
+    is_published = models.BooleanField(default=True)
+    display_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['display_order', '-id']
+
+    def __str__(self) -> str:
+        return f'{self.client_name} ({self.rating}★)'
+
+    @property
+    def stars_range(self):
+        clamped = max(1, min(5, int(self.rating or 5)))
+        return range(clamped)
+
+
+class ClientInquiry(models.Model):
+    """Quote / contact inquiry submitted by a prospective client on the public landing page."""
+
+    STATUS_NEW = 'NEW'
+    STATUS_CONTACTED = 'CONTACTED'
+    STATUS_QUOTED = 'QUOTED'
+    STATUS_ARCHIVED = 'ARCHIVED'
+    STATUS_CHOICES = [
+        (STATUS_NEW, 'New'),
+        (STATUS_CONTACTED, 'Contacted'),
+        (STATUS_QUOTED, 'Quoted'),
+        (STATUS_ARCHIVED, 'Archived'),
+    ]
+
+    name = models.CharField('Full Name', max_length=150)
+    company_name = models.CharField('Company / Organization', max_length=200, blank=True, default='')
+    phone = models.CharField('Phone / WhatsApp', max_length=50)
+    email = models.EmailField(blank=True, default='')
+    project_type = models.CharField('Project Type', max_length=100, blank=True, default='')
+    location = models.CharField('Site Location', max_length=200, blank=True, default='')
+    estimated_area = models.CharField('Estimated Area / Budget', max_length=100, blank=True, default='')
+    message = models.TextField('Project Requirements')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_NEW)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name_plural = 'Client Inquiries'
+
+    def __str__(self) -> str:
+        return f'{self.name} ({self.phone}) — {self.get_status_display()}'

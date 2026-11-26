@@ -1,0 +1,83 @@
+{% extends "billing/base.html" %}
+
+{% block title %}Team Users — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="flex-row justify-between" style="margin-bottom: 18px;">
+  <div>
+    <h1 style="margin: 0; font-size: 21px;">Authorized Users</h1>
+    <p class="text-muted" style="margin: 3px 0 0;">Manage who can sign in and manage Mallick Construction bills</p>
+  </div>
+  <a href="{% url 'billing:dashboard' %}" class="btn btn-sm">Back to Work Sites</a>
+</div>
+
+<div class="form-grid" style="align-items: start;">
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">Existing Accounts ({{ users|length }})</h2>
+    </div>
+    <div class="table-wrap">
+      <table class="sheet-table">
+        <thead>
+          <tr>
+            <th>Username</th>
+            <th>Role</th>
+            <th>Status</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for u in users %}
+            <tr>
+              <td class="fw-bold">{{ u.username }}{% if u.id == request.user.id %} <span class="pill">You</span>{% endif %}</td>
+              <td class="text-center">{% if u.is_staff %}Admin / Staff{% else %}Billing User{% endif %}</td>
+              <td class="text-center">
+                {% if u.is_active %}
+                  <span class="status-badge COMPLETED">Active</span>
+                {% else %}
+                  <span class="status-badge ON_HOLD">Disabled</span>
+                {% endif %}
+              </td>
+              <td class="text-center">
+                {% if u.id != request.user.id %}
+                  <form method="post" action="{% url 'billing:user_toggle_active' u.id %}" style="margin: 0;">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-xs {% if u.is_active %}btn-danger{% else %}btn-success{% endif %}">
+                      {% if u.is_active %}Disable{% else %}Enable{% endif %}
+                    </button>
+                  </form>
+                {% else %}
+                  <span class="text-muted" style="font-size: 11px;">Current session</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">+ Add Team User</h2>
+    </div>
+    <div class="card-body">
+      <form method="post">
+        {% csrf_token %}
+        {% for field in form %}
+          <div class="form-group" style="margin-bottom: 12px;">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {% if field.help_text %}<small class="text-muted">{{ field.help_text|safe }}</small>{% endif %}
+            {% if field.errors %}<small class="text-danger">{{ field.errors|join:", " }}</small>{% endif %}
+          </div>
+        {% endfor %}
+        <label style="display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 13px;">
+          <input type="checkbox" name="is_staff"> Grant Admin / User-management access
+        </label>
+        <button type="submit" class="btn btn-accent">Create User</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

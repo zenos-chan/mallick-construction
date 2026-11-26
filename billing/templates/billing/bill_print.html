@@ -1,0 +1,330 @@
+{% load billing_extras %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Print — {{ bill.client_name }} {{ bill.building_name }} {{ bill.bill_number }}</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #0f172a;
+      margin: 0;
+      padding: 16px;
+      background: #e2e8f0;
+      font-size: 13px;
+      line-height: 1.4;
+      -webkit-font-smoothing: antialiased;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .toolbar {
+      max-width: 1120px;
+      margin: 0 auto 16px;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .toolbar a, .toolbar button {
+      padding: 6px 11px;
+      border-radius: 5px;
+      border: 1px solid #475569;
+      background: #1e293b;
+      color: #fff;
+      cursor: pointer;
+      text-decoration: none;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .toolbar a.active-opt {
+      background: #1d4ed8;
+      border-color: #3b82f6;
+    }
+    .toolbar button.print-btn {
+      background: #d97706;
+      border-color: #d97706;
+    }
+    .page-sheet {
+      max-width: {% if paper == 'letter' %}8.5in{% else %}210mm{% endif %};
+      margin: 0 auto 24px;
+      background: #fff;
+      padding: {% if letterpad %}30mm 12mm 12mm 12mm{% else %}14mm 12mm{% endif %};
+      box-shadow: 0 2px 10px rgba(0,0,0,0.12);
+    }
+    .sheet-sariya {
+      max-width: {% if paper == 'letter' %}11in{% else %}297mm{% endif %};
+      padding: {% if letterpad %}24mm 10mm 10mm 10mm{% else %}10mm{% endif %};
+    }
+    .sheet-sariya th, .sheet-sariya td {
+      padding: 3.5px 4px;
+      font-size: 10px;
+    }
+    .sheet-break { page-break-before: always; break-before: page; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      border: 1px solid #334155;
+      padding: 5px 7px;
+    }
+    .hdr-title { font-size: 18px; font-weight: 800; text-align: center; letter-spacing: 0.4px; }
+    .hdr-sub { font-size: 11.5px; text-align: center; color: #334155; }
+    .hdr-sheet { font-size: 13.5px; font-weight: 700; text-align: center; background: #f1f5f9; letter-spacing: 0.3px; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .neg { color: #be123c; font-weight: 600; }
+    .center { text-align: center; }
+    .bold { font-weight: 700; }
+    .total-bg { background: #f8fafc; font-weight: 700; }
+    .grand-bg { background: #e2e8f0; font-weight: 800; }
+    .orient-note {
+      font-size: 11px;
+      color: #475569;
+      text-align: right;
+      margin-bottom: 6px;
+      font-weight: 600;
+    }
+    @page {
+      size: {% if paper == 'letter' %}letter{% else %}A4{% endif %} {% if sheets == 'sariya' %}landscape{% else %}portrait{% endif %};
+      margin: {% if letterpad %}30mm 10mm 10mm 10mm{% else %}10mm{% endif %};
+    }
+    @page portrait-sheet {
+      size: {% if paper == 'letter' %}letter{% else %}A4{% endif %} portrait;
+      margin: {% if letterpad %}30mm 10mm 10mm 10mm{% else %}10mm{% endif %};
+    }
+    @page sariya-landscape {
+      size: {% if paper == 'letter' %}letter{% else %}A4{% endif %} landscape;
+      margin: {% if letterpad %}22mm 8mm 8mm 8mm{% else %}8mm{% endif %};
+    }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .toolbar, .orient-note { display: none; }
+      .page-sheet { box-shadow: none; max-width: 100%; width: 100%; margin: 0; padding: 0; }
+      .sheet-portrait { page: portrait-sheet; }
+      .sheet-sariya { page: sariya-landscape; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div style="display:flex; gap: 6px; align-items:center; flex-wrap: wrap;">
+      <a href="{% url 'billing:bill_detail' bill.id %}">← Back to Editor</a>
+      <a href="?sheets=all&paper={{ paper }}&letterpad={% if letterpad %}1{% else %}0{% endif %}" class="{% if sheets == 'all' %}active-opt{% endif %}">All 3 Sheets</a>
+      <a href="?sheets=abstract&paper={{ paper }}&letterpad={% if letterpad %}1{% else %}0{% endif %}" class="{% if sheets == 'abstract' %}active-opt{% endif %}">Abstract</a>
+      <a href="?sheets=measurement&paper={{ paper }}&letterpad={% if letterpad %}1{% else %}0{% endif %}" class="{% if sheets == 'measurement' %}active-opt{% endif %}">Measurement</a>
+      <a href="?sheets=sariya&paper={{ paper }}&letterpad={% if letterpad %}1{% else %}0{% endif %}" class="{% if sheets == 'sariya' %}active-opt{% endif %}">Sariya (Landscape)</a>
+    </div>
+    <div style="display:flex; gap: 6px; align-items:center; flex-wrap: wrap;">
+      <span style="font-size: 12px; color: #cbd5e1;">Paper:</span>
+      <a href="?sheets={{ sheets }}&paper=a4&letterpad={% if letterpad %}1{% else %}0{% endif %}" class="{% if paper == 'a4' %}active-opt{% endif %}">A4</a>
+      <a href="?sheets={{ sheets }}&paper=letter&letterpad={% if letterpad %}1{% else %}0{% endif %}" class="{% if paper == 'letter' %}active-opt{% endif %}">Letterpad (Letter)</a>
+      <a href="?sheets={{ sheets }}&paper={{ paper }}&letterpad={% if letterpad %}0{% else %}1{% endif %}" class="{% if letterpad %}active-opt{% endif %}" title="Hide printed contractor header for pre-printed letterpad paper">
+        Pre-printed Pad: {% if letterpad %}ON{% else %}OFF{% endif %}
+      </a>
+      <a href="{% url 'billing:bill_export_excel' bill.id %}?paper={{ paper }}">Download .xlsx</a>
+      <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
+    </div>
+  </div>
+
+  {% if sheets == 'all' or sheets == 'abstract' %}
+  <section class="page-sheet sheet-portrait">
+    <div class="orient-note">{{ paper|upper }} • Portrait</div>
+    <table>
+      {% if not letterpad %}
+      <tr><td colspan="7" class="hdr-title">{{ bill.contractor_name|upper }}</td></tr>
+      <tr><td colspan="7" class="hdr-sub">{{ bill.contractor_address }}</td></tr>
+      <tr>
+        <td colspan="3" class="center bold">Mob.no.- {{ bill.contractor_phone }}</td>
+        <td colspan="4" class="center bold">E Mail :- {{ bill.contractor_email }}</td>
+      </tr>
+      {% endif %}
+      <tr><td colspan="7" class="hdr-sheet">ABSTRACT SHEET</td></tr>
+      <tr>
+        <td colspan="5" class="bold">Name of the Company:- {{ bill.client_name }}</td>
+        <td colspan="2" class="center bold">Date- {{ bill.bill_date|date:"d-m-Y" }}</td>
+      </tr>
+      <tr>
+        <td colspan="3" class="bold">{{ bill.building_name }}</td>
+        <td colspan="4" class="center bold">{{ bill.bill_number }}</td>
+      </tr>
+      <tr class="total-bg">
+        <th style="width: 55px;">S. No.</th>
+        <th>Description</th>
+        <th style="width: 70px;">UNIT</th>
+        <th style="width: 110px;">QUANTITY</th>
+        <th style="width: 115px;">RATE (₹)</th>
+        <th style="width: 145px;">AMOUNT (₹)</th>
+        <th style="width: 100px;">REMARK</th>
+      </tr>
+      {% for item in bill.abstract_items.all %}
+      <tr>
+        <td class="center">{{ item.serial_no }}</td>
+        <td>{{ item.description }}</td>
+        <td class="center">{{ item.unit }}</td>
+        <td class="num">{{ item.quantity|inr }}</td>
+        <td class="num">₹ {{ item.rate|inr }}</td>
+        <td class="num">₹ {{ item.amount|inr }}</td>
+        <td>{{ item.remark }}</td>
+      </tr>
+      {% endfor %}
+      <tr class="total-bg">
+        <td colspan="5" class="num">Total</td>
+        <td class="num">₹ {{ bill.subtotal_amount|inr }}</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td colspan="5" class="num">S GST {{ bill.sgst_rate|clean_num }}%</td>
+        <td class="num">₹ {{ bill.sgst_amount|inr }}</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td colspan="5" class="num">C GST {{ bill.cgst_rate|clean_num }}%</td>
+        <td class="num">₹ {{ bill.cgst_amount|inr }}</td>
+        <td></td>
+      </tr>
+      <tr class="grand-bg">
+        <td colspan="5" class="num">Grand Total</td>
+        <td class="num">₹ {{ bill.grand_total|inr }}</td>
+        <td></td>
+      </tr>
+      {% if bill.apply_tds %}
+      <tr>
+        <td colspan="5" class="num">Less: TDS 1%</td>
+        <td class="num neg">- ₹ {{ bill.tds_amount|inr }}</td>
+        <td></td>
+      </tr>
+      <tr class="grand-bg">
+        <td colspan="5" class="num">Net Payable</td>
+        <td class="num">₹ {{ bill.net_payable|inr }}</td>
+        <td></td>
+      </tr>
+      {% endif %}
+    </table>
+  </section>
+  {% endif %}
+
+  {% if sheets == 'all' or sheets == 'measurement' %}
+  <section class="page-sheet sheet-portrait {% if sheets == 'all' %}sheet-break{% endif %}">
+    <div class="orient-note">{{ paper|upper }} • Portrait</div>
+    <table>
+      {% if not letterpad %}
+      <tr><td colspan="9" class="hdr-title">{{ bill.contractor_name|upper }}</td></tr>
+      <tr><td colspan="9" class="hdr-sub">{{ bill.contractor_tagline }}</td></tr>
+      <tr>
+        <td colspan="5" class="bold">Mob:- +91 {{ bill.contractor_phone }}</td>
+        <td colspan="4" class="center bold">E Mail :- {{ bill.contractor_email }}</td>
+      </tr>
+      <tr><td colspan="9" class="hdr-sub">{{ bill.contractor_address }}</td></tr>
+      {% endif %}
+      <tr>
+        <td colspan="7" class="bold">Name of the Company :- {{ bill.client_name }}</td>
+        <td colspan="2" class="center bold">Date:- {{ bill.bill_date|date:"d/m/Y" }}</td>
+      </tr>
+      <tr><td colspan="9" class="hdr-sheet">MEASUREMENT OF {{ bill.building_name|upper }}</td></tr>
+      <tr><td colspan="9" class="center bold">{{ bill.bill_number }}</td></tr>
+      <tr class="total-bg">
+        <th style="width: 48px;">S.No.</th>
+        <th>Particulars</th>
+        <th colspan="2">Nos 1 , 2</th>
+        <th>Length</th>
+        <th>Breadth</th>
+        <th>Height</th>
+        <th>Quantity</th>
+        <th>Remark</th>
+      </tr>
+      {% for sec in bill.measurement_sections.all %}
+        {% for row in sec.rows.all %}
+        <tr>
+          <td class="center">{{ row.serial_no|default:"" }}</td>
+          <td class="{% if forloop.first %}bold{% endif %}">{{ row.particulars }}</td>
+          <td class="center num">{{ row.nos_1|clean_num }}</td>
+          <td class="center num">{{ row.nos_2|clean_num }}</td>
+          <td class="num">{{ row.length|clean_num }}</td>
+          <td class="num">{{ row.breadth|clean_num }}</td>
+          <td class="num">{{ row.height|clean_num }}</td>
+          <td class="num {% if row.quantity < 0 %}neg{% endif %}">{{ row.quantity|inr }}</td>
+          <td>{{ row.remark }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="total-bg">
+          <td colspan="7" class="num">Total ({{ sec.title }})</td>
+          <td class="num">{{ sec.total_quantity|inr }}</td>
+          <td></td>
+        </tr>
+      {% endfor %}
+    </table>
+  </section>
+  {% endif %}
+
+  {% if sheets == 'all' or sheets == 'sariya' %}
+  <section class="page-sheet sheet-sariya {% if sheets == 'all' %}sheet-break{% endif %}">
+    <div class="orient-note">{{ paper|upper }} • Landscape</div>
+    <table style="font-size: 10.5px;">
+      <tr><td colspan="16" class="hdr-sheet">MEASUREMENT OF STEEL WORK — {{ bill.building_name|upper }} ({{ bill.bill_number }})</td></tr>
+      <tr class="total-bg">
+        <th>S.No</th>
+        <th>Description</th>
+        <th>Dia/MM</th>
+        <th>Calc. Of Nos</th>
+        <th>Shape</th>
+        <th>No. Bar</th>
+        <th>Cutting Len</th>
+        <th>Total Cut Len</th>
+        {% for dia in steel_diameters %}
+          <th>{{ dia }} mm</th>
+        {% endfor %}
+      </tr>
+      {% for sec in bill.steel_sections.all %}
+        {% with sec_weights=sec.weights_by_dia %}
+        <tr class="total-bg">
+          <td class="center">{{ sec.serial_no }}</td>
+          <td colspan="15">{{ sec.title }}</td>
+        </tr>
+        {% for row in sec.rows.all %}
+          {% with rw=row.weights_by_dia %}
+          <tr>
+            <td class="center">{{ row.serial_no }}</td>
+            <td>{{ row.description }}</td>
+            <td class="center">{{ row.diameter }} mm</td>
+            <td class="center">{{ row.calc_nos }}</td>
+            <td class="center">{{ row.shape }}</td>
+            <td class="num">{{ row.no_of_bars|clean_num }}</td>
+            <td class="num">{{ row.cutting_length|num2 }}</td>
+            <td class="num">{{ row.total_cutting_length|inr }}</td>
+            {% for dia in steel_diameters %}
+              {% with w=rw|get_item:dia %}
+                <td class="num">{% if w %}{{ w|inr }}{% else %}-{% endif %}</td>
+              {% endwith %}
+            {% endfor %}
+          </tr>
+          {% endwith %}
+        {% endfor %}
+        <tr class="total-bg">
+          <td colspan="8" class="num">Total ({{ sec.title }}) — Weight: {{ sec.total_weight|inr }} kg</td>
+          {% for dia in steel_diameters %}
+            <td class="num">{{ sec_weights|get_item:dia|inr }}</td>
+          {% endfor %}
+        </tr>
+        {% endwith %}
+      {% endfor %}
+      <tr class="grand-bg">
+        <td colspan="8" class="num">Grand Total Weight: {{ bill.total_steel_weight_kg|inr }} kg</td>
+        {% for dia in steel_diameters %}
+          <td class="num">{{ bill.steel_weights_by_dia|get_item:dia|inr }}</td>
+        {% endfor %}
+      </tr>
+    </table>
+  </section>
+  {% endif %}
+</body>
+</html>

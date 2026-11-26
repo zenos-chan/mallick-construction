@@ -1,0 +1,502 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ company.name }} — {{ company.tagline }} | Civil, RCC &amp; Industrial Construction</title>
+  <meta name="description" content="{{ company.name }} ({{ company.tagline }}) in {{ company.service_area }}. Trusted civil, commercial RCC, industrial shed, and structural steel contractors with transparent measurement-backed billing.">
+  <link rel="stylesheet" href="{% static 'billing/landing.css' %}?v=20261126">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a href="{% url 'billing:public_home' %}" class="brand">
+        <span class="brand-mark">MC</span>
+        <span>
+          <span class="brand-title">{{ company.name }}</span><br>
+          <span class="brand-tag">{{ company.tagline }} • {{ company.service_area }}</span>
+        </span>
+      </a>
+
+      <nav class="nav-menu" id="main-nav">
+        <a href="#services">Services</a>
+        <a href="#projects">Work Experience</a>
+        <a href="#about">Process</a>
+        <a href="#reviews">Client Reviews</a>
+        <a href="#contact">Contact</a>
+      </nav>
+
+      <div class="header-actions">
+        {% if user.is_authenticated %}
+          <a href="{% url 'billing:dashboard' %}" class="btn btn-outline-light btn-sm">Admin Dashboard</a>
+        {% else %}
+          <a href="{% url 'billing:dashboard' %}" class="btn btn-outline-light btn-sm">Staff Login</a>
+        {% endif %}
+        <a href="#contact" class="btn btn-amber btn-sm">Get Free Quote</a>
+        <button type="button" class="mobile-toggle" id="mobile-nav-btn" aria-label="Toggle menu">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="hero-bg" style="background-image: url('{% static 'billing/images/hero-construction.jpg' %}');"></div>
+    <div class="wrap hero-grid">
+      <div>
+        <div class="eyebrow">
+          <span>★</span>
+          <span>Trusted Civil &amp; Structural Contractors • {{ company.service_area }}</span>
+        </div>
+        <h1>
+          Engineering Solid Structures.<br>
+          <span>Built on Precision &amp; Trust.</span>
+        </h1>
+        <p class="hero-lead">
+          {{ company.about_summary }}
+        </p>
+        <div class="hero-ctas">
+          <a href="#contact" class="btn btn-amber">Request Free Site Quote →</a>
+          <a href="#projects" class="btn btn-outline-light">View Completed Work</a>
+          {% if primary_phone %}
+            <a href="tel:{{ primary_phone }}" class="btn btn-outline-light">Call {{ primary_phone }}</a>
+          {% endif %}
+        </div>
+        <div class="hero-trust-list">
+          <span>✓ RCC &amp; Industrial Shed Experts</span>
+          <span>✓ Bar-Bending (Sariya) Precision</span>
+          <span>✓ 100% Measurement-Backed R.A. Billing</span>
+        </div>
+      </div>
+
+      <aside class="hero-card" aria-label="Company Track Record">
+        <div class="hero-card-title">Proven Engineering Track Record</div>
+        <div class="stats-grid">
+          <div class="stat-box">
+            <div class="stat-num">{{ company.years_experience }}<span>+</span></div>
+            <div class="stat-label">Years of Field Experience</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-num">{{ company.projects_completed }}<span>+</span></div>
+            <div class="stat-label">Civil &amp; Steel Projects</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-num">{{ avg_rating }}<span>★</span></div>
+            <div class="stat-label">Verified Client Rating</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-num">100<span>%</span></div>
+            <div class="stat-label">Transparent BOQ &amp; Audit</div>
+          </div>
+        </div>
+        <div class="hero-card-foot">
+          <span>Active Coverage: <strong>{{ company.service_area }}</strong></span>
+          {% if company.gstin %}<span>GSTIN: <strong>{{ company.gstin }}</strong></span>{% endif %}
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <section class="section section-alt" id="services">
+    <div class="wrap">
+      <div class="section-head">
+        <span class="section-kicker">Core Capabilities</span>
+        <h2>End-to-End Civil, RCC &amp; Steel Contracting</h2>
+        <p>From deep foundations to multi-floor commercial slabs and industrial sheds, we execute every milestone with site-level engineering discipline.</p>
+      </div>
+
+      <div class="services-grid">
+        <article class="service-card">
+          <div class="service-icon">01</div>
+          <h3>Commercial &amp; Multi-Floor RCC</h3>
+          <p>Columns, beams, slabs, lift shafts, and architectural cutouts executed with strict formwork alignment and cube-tested concrete quality.</p>
+        </article>
+        <article class="service-card">
+          <div class="service-icon">02</div>
+          <h3>Industrial Sheds &amp; Warehouses</h3>
+          <p>Heavy-duty machine foundations, industrial flooring, plinth beams, boundary walls, and plant civil expansion for factories and logistics parks.</p>
+        </article>
+        <article class="service-card">
+          <div class="service-icon">03</div>
+          <h3>Precision Steel &amp; Sariya Work</h3>
+          <p>Complete bar-bending schedules (8mm to 32mm), cutting length optimization, stirrups, and reinforcement tying with zero wastage surprises.</p>
+        </article>
+        <article class="service-card">
+          <div class="service-icon">04</div>
+          <h3>Turnkey Building Contracts</h3>
+          <p>Single-point execution covering excavation, RCC frame, brickwork, plastering, waterproofing, flooring, and final handover.</p>
+        </article>
+        <article class="service-card">
+          <div class="service-icon">05</div>
+          <h3>Transparent Measurement Billing</h3>
+          <p>Every Running Account (R.A.) bill is backed by verifiable length-breadth-height measurement sheets and steel weight ledgers.</p>
+        </article>
+        <article class="service-card">
+          <div class="service-icon">06</div>
+          <h3>Renovation &amp; Structural Upgrades</h3>
+          <p>Structural retrofitting, industrial floor repairs, utility blocks, and commercial space remodeling delivered around active operations.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="projects">
+    <div class="wrap">
+      <div class="section-head">
+        <span class="section-kicker">Work Experience</span>
+        <h2>Featured Projects &amp; Site Portfolio</h2>
+        <p>Explore recent commercial, industrial, and structural works delivered for corporate and private clients.</p>
+      </div>
+
+      <div class="filter-bar" role="tablist" aria-label="Filter projects by category">
+        <button type="button" class="filter-btn active" data-filter="ALL">All Projects</button>
+        <button type="button" class="filter-btn" data-filter="COMMERCIAL">Commercial</button>
+        <button type="button" class="filter-btn" data-filter="INDUSTRIAL">Industrial</button>
+        <button type="button" class="filter-btn" data-filter="INFRASTRUCTURE">Civil &amp; Structural</button>
+        <button type="button" class="filter-btn" data-filter="RESIDENTIAL">Residential</button>
+      </div>
+
+      <div class="projects-grid" id="projects-grid">
+        {% for project in projects %}
+          <article class="project-card" data-category="{{ project.category }}">
+            <div class="project-media">
+              {% if project.image_filename %}
+                <img src="{% static project.image_filename %}" alt="{{ project.title }}" loading="lazy">
+              {% else %}
+                <img src="{% static 'billing/images/project-commercial.jpg' %}" alt="{{ project.title }}" loading="lazy">
+              {% endif %}
+              <span class="project-badge">{{ project.get_category_display }}</span>
+              {% if project.completion_year %}
+                <span class="project-year">{{ project.completion_year }}</span>
+              {% endif %}
+            </div>
+            <div class="project-body">
+              <h3>{{ project.title }}</h3>
+              <div class="project-meta">
+                {% if project.client_name %}<span>Client: {{ project.client_name }}</span>{% endif %}
+                {% if project.location %}<span>• {{ project.location }}</span>{% endif %}
+              </div>
+              {% if project.area_or_scope %}
+                <div class="project-scope">{{ project.area_or_scope }}</div>
+              {% endif %}
+              <p>{{ project.summary }}</p>
+            </div>
+          </article>
+        {% empty %}
+          <p style="grid-column: 1 / -1; text-align: center; color: var(--ink-soft);">
+            Featured portfolio projects will appear here shortly. Contact us for our complete project dossier.
+          </p>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-alt" id="about">
+    <div class="wrap about-grid">
+      <div>
+        <span class="section-kicker">Why {{ company.name }}</span>
+        <h2 style="margin: 0 0 14px; font-size: clamp(26px, 3vw, 34px); line-height: 1.2;">
+          Why Clients Trust Us With Their Builds
+        </h2>
+        <p style="color: var(--ink-soft); margin: 0;">
+          Construction delays and billing disputes happen when measurements and site supervision are sloppy. We combine seasoned civil site leadership with audit-ready R.A. measurement and steel accounting.
+        </p>
+
+        <div class="about-points">
+          <div class="about-point">
+            <span class="check-dot">✓</span>
+            <div>
+              <strong>Audit-Ready Measurement &amp; BBS Sheets</strong>
+              <div style="font-size: 13.5px; color: var(--ink-soft);">Line-by-line dimensions, cutout deductions, and exact diameter-wise steel weights with every bill.</div>
+            </div>
+          </div>
+          <div class="about-point">
+            <span class="check-dot">✓</span>
+            <div>
+              <strong>GST-Compliant &amp; Transparent Contracting</strong>
+              <div style="font-size: 13.5px; color: var(--ink-soft);">Clear item rates, proper SGST/CGST and TDS documentation, and zero surprise variations.</div>
+            </div>
+          </div>
+          <div class="about-point">
+            <span class="check-dot">✓</span>
+            <div>
+              <strong>Dedicated On-Site Supervision</strong>
+              <div style="font-size: 13.5px; color: var(--ink-soft);">Experienced engineers and skilled labour teams ensuring concrete curing, plumb alignment, and safety.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="process-grid">
+        <div class="process-step">
+          <div class="step-no">STEP 01</div>
+          <h4>Site Visit &amp; Drawing Review</h4>
+          <p>We inspect your site, review structural drawings, and clarify material &amp; timeline expectations.</p>
+        </div>
+        <div class="process-step">
+          <div class="step-no">STEP 02</div>
+          <h4>Clear Item-Rate Estimate</h4>
+          <p>Receive a transparent, itemized quotation covering labour, RCC, masonry, or turnkey scope.</p>
+        </div>
+        <div class="process-step">
+          <div class="step-no">STEP 03</div>
+          <h4>Engineered Execution</h4>
+          <p>Dedicated teams execute foundations, steel reinforcement, shuttering, and casting on schedule.</p>
+        </div>
+        <div class="process-step">
+          <div class="step-no">STEP 04</div>
+          <h4>Verified R.A. Billing &amp; Handover</h4>
+          <p>Joint measurements and clean GST-compliant R.A. bills at every stage through final handover.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="reviews">
+    <div class="wrap">
+      <div class="section-head">
+        <span class="section-kicker">Client Reviews</span>
+        <h2>What Our Clients Say</h2>
+        <p>Long-term relationships built on structural quality, honest measurements, and dependable timelines.</p>
+        <div class="rating-pill">
+          <span>★★★★★</span>
+          <span>{{ avg_rating }} / 5.0 Average Client Rating ({{ reviews|length }} Verified Reviews)</span>
+        </div>
+      </div>
+
+      <div class="reviews-grid">
+        {% for review in reviews %}
+          <article class="review-card">
+            <div>
+              <div class="stars" aria-label="{{ review.rating }} out of 5 stars">
+                {% for _ in review.stars_range %}★{% endfor %}
+              </div>
+              <p class="review-quote">“{{ review.quote }}”</p>
+            </div>
+            <div class="review-author">
+              <div class="review-name">{{ review.client_name }}</div>
+              {% if review.company_or_role %}
+                <div class="review-role">{{ review.company_or_role }}</div>
+              {% endif %}
+              {% if review.project_name %}
+                <div class="review-project">{{ review.project_name }}</div>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-alt" id="contact">
+    <div class="wrap contact-grid">
+      <div class="contact-info-card">
+        <span class="section-kicker" style="color: #fcd34d;">Start Your Project</span>
+        <h3>Let’s Build Something Solid Together</h3>
+        <p class="lead">
+          Planning a commercial building, factory shed, warehouse, or residential structure? Share your requirements for a free site consultation and itemized estimate.
+        </p>
+
+        <div class="contact-item">
+          <div class="contact-item-label">Call / WhatsApp</div>
+          <div class="contact-item-val">
+            {% for p in phones %}
+              <a href="tel:{{ p }}">{{ p }}</a>{% if not forloop.last %} &nbsp;|&nbsp; {% endif %}
+            {% empty %}
+              {{ company.phone }}
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="contact-item">
+          <div class="contact-item-label">Email</div>
+          <div class="contact-item-val">
+            <a href="mailto:{{ company.email }}">{{ company.email }}</a>
+          </div>
+        </div>
+
+        <div class="contact-item">
+          <div class="contact-item-label">Office Address</div>
+          <div class="contact-item-val">{{ company.address }}</div>
+        </div>
+
+        <div class="contact-item">
+          <div class="contact-item-label">Service Coverage</div>
+          <div class="contact-item-val">{{ company.service_area }}</div>
+        </div>
+      </div>
+
+      <div class="quote-card">
+        <h3>Request a Free Site Quote</h3>
+        <p>Fill out your project details below and our engineering team will get back to you within 24 hours.</p>
+
+        {% if messages %}
+          {% for message in messages %}
+            <div class="alert-banner {% if 'error' in message.tags %}alert-error{% else %}alert-success{% endif %}">
+              {{ message }}
+            </div>
+          {% endfor %}
+        {% endif %}
+
+        <div id="inquiry-feedback" class="alert-banner alert-success" style="display: none;"></div>
+
+        <form method="post" action="{% url 'billing:public_inquiry_submit' %}" id="public-inquiry-form">
+          {% csrf_token %}
+          <div class="form-row-2">
+            <div class="field-wrap">
+              <label for="{{ inquiry_form.name.id_for_label }}">Full Name *</label>
+              {{ inquiry_form.name }}
+            </div>
+            <div class="field-wrap">
+              <label for="{{ inquiry_form.phone.id_for_label }}">Phone / WhatsApp *</label>
+              {{ inquiry_form.phone }}
+            </div>
+          </div>
+
+          <div class="form-row-2">
+            <div class="field-wrap">
+              <label for="{{ inquiry_form.company_name.id_for_label }}">Company / Organization</label>
+              {{ inquiry_form.company_name }}
+            </div>
+            <div class="field-wrap">
+              <label for="{{ inquiry_form.email.id_for_label }}">Email Address</label>
+              {{ inquiry_form.email }}
+            </div>
+          </div>
+
+          <div class="form-row-2">
+            <div class="field-wrap">
+              <label for="{{ inquiry_form.project_type.id_for_label }}">Project Type</label>
+              {{ inquiry_form.project_type }}
+            </div>
+            <div class="field-wrap">
+              <label for="{{ inquiry_form.location.id_for_label }}">Site Location</label>
+              {{ inquiry_form.location }}
+            </div>
+          </div>
+
+          <div class="field-wrap">
+            <label for="{{ inquiry_form.estimated_area.id_for_label }}">Estimated Area / Scope</label>
+            {{ inquiry_form.estimated_area }}
+          </div>
+
+          <div class="field-wrap">
+            <label for="{{ inquiry_form.message.id_for_label }}">Project Requirements *</label>
+            {{ inquiry_form.message }}
+          </div>
+
+          <button type="submit" class="btn btn-amber" style="width: 100%; padding: 13px 20px; font-size: 15px;">
+            Submit Quote Inquiry →
+          </button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+            <span class="brand-mark" style="width: 34px; height: 34px; font-size: 13px;">MC</span>
+            <strong style="color: #fff; font-size: 15px;">{{ company.name }}</strong>
+          </div>
+          <p style="margin: 0; max-width: 360px;">
+            {{ company.tagline }} • Delivering reliable RCC, industrial, and steel construction across {{ company.service_area }}.
+          </p>
+        </div>
+
+        <div>
+          <h4>Quick Links</h4>
+          <ul class="footer-links">
+            <li><a href="#services">Services</a></li>
+            <li><a href="#projects">Work Experience</a></li>
+            <li><a href="#about">Our Process</a></li>
+            <li><a href="#reviews">Client Reviews</a></li>
+            <li><a href="#contact">Request a Quote</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4>Office &amp; Portal</h4>
+          <ul class="footer-links">
+            <li>{{ company.address }}</li>
+            <li>Tel: {{ company.phone }}</li>
+            <li>Email: {{ company.email }}</li>
+            <li style="margin-top: 6px;">
+              <a href="{% url 'billing:dashboard' %}" style="color: #fcd34d; font-weight: 700;">
+                Admin / R.A. Billing Portal →
+              </a>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>© {% now "Y" %} {{ company.name }}. All rights reserved.</span>
+        <span>{{ company.tagline }} • {{ company.service_area }}</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const mobileBtn = document.getElementById('mobile-nav-btn');
+      const nav = document.getElementById('main-nav');
+      if (mobileBtn && nav) {
+        mobileBtn.addEventListener('click', () => nav.classList.toggle('open'));
+        nav.querySelectorAll('a').forEach((a) => {
+          a.addEventListener('click', () => nav.classList.remove('open'));
+        });
+      }
+
+      // Project category filter
+      const filterBtns = document.querySelectorAll('.filter-btn');
+      const cards = document.querySelectorAll('.project-card');
+      filterBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          filterBtns.forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          const filter = btn.getAttribute('data-filter');
+          cards.forEach((card) => {
+            const cat = card.getAttribute('data-category');
+            card.style.display = (filter === 'ALL' || cat === filter) ? '' : 'none';
+          });
+        });
+      });
+
+      // AJAX quote form submission
+      const form = document.getElementById('public-inquiry-form');
+      const feedback = document.getElementById('inquiry-feedback');
+      if (form && feedback) {
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          feedback.style.display = 'none';
+          try {
+            const resp = await fetch(form.action, {
+              method: 'POST',
+              headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'Accept': 'application/json',
+              },
+              body: new FormData(form),
+            });
+            const data = await resp.json();
+            if (resp.ok && data.ok) {
+              feedback.className = 'alert-banner alert-success';
+              feedback.textContent = data.message;
+              feedback.style.display = 'block';
+              form.reset();
+            } else {
+              feedback.className = 'alert-banner alert-error';
+              feedback.textContent = 'Please check your name, phone number, and project requirements.';
+              feedback.style.display = 'block';
+            }
+          } catch (err) {
+            form.submit();
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

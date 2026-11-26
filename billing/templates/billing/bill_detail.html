@@ -1,0 +1,496 @@
+{% extends "billing/base.html" %}
+{% load billing_extras %}
+
+{% block title %}{{ bill.bill_number }} • {{ bill.client_name }} — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="breadcrumb">
+  <a href="{% url 'billing:dashboard' %}">Work Sites</a>
+  <span>/</span>
+  {% if bill.work_site %}
+    <a href="{% url 'billing:work_site_detail' bill.work_site.id %}">{{ bill.work_site.name }}</a>
+    <span>/</span>
+  {% endif %}
+  <span>{{ bill.bill_number }}</span>
+</div>
+
+<div class="card">
+  <div class="card-body" style="padding: 16px 20px;">
+    <div class="flex-row justify-between">
+      <div>
+        <div class="flex-row" style="gap: 8px; margin-bottom: 4px;">
+          <span class="pill">{{ bill.bill_number }}</span>
+          <span class="pill pill-link">{{ bill.bill_date|date:"d-m-Y" }}</span>
+          <span class="text-muted" style="font-size: 12px;">{{ bill.contractor_name }}</span>
+        </div>
+        <h1 style="margin: 0; font-size: 20px;">
+          {{ bill.client_name }} — {{ bill.building_name }}
+        </h1>
+        <div class="text-muted" style="font-size: 12px; margin-top: 3px;">
+          {{ bill.contractor_address }} • Mob: {{ bill.contractor_phone }} • Email: {{ bill.contractor_email }}
+        </div>
+      </div>
+      <div class="flex-row">
+        <a href="{% url 'billing:bill_edit' bill.id %}" class="btn btn-sm">Edit Header / GST</a>
+        <form method="post" action="{% url 'billing:bill_duplicate' bill.id %}" style="margin: 0;">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-sm">Duplicate Next RA</button>
+        </form>
+        <a href="{% url 'billing:bill_print' bill.id %}" class="btn btn-primary btn-sm" target="_blank">Print / PDF</a>
+        <a href="{% url 'billing:bill_export_excel' bill.id %}" class="btn btn-success btn-sm">Download .xlsx</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="kpi-grid">
+  <div class="kpi-card primary">
+    <div class="kpi-label">Abstract Subtotal</div>
+    <div class="kpi-value" id="kpi-subtotal">₹ {{ bill.subtotal_amount|inr }}</div>
+    <div class="kpi-sub">Before GST</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Total GST ({{ bill.sgst_rate|clean_num }}% + {{ bill.cgst_rate|clean_num }}%)</div>
+    <div class="kpi-value" id="kpi-gst">₹ {{ bill.sgst_amount|add:bill.cgst_amount|inr }}</div>
+    <div class="kpi-sub">SGST + CGST</div>
+  </div>
+  <div class="kpi-card highlight">
+    <div class="kpi-label">Grand Total (₹)</div>
+    <div class="kpi-value" id="kpi-grand-total">₹ {{ bill.grand_total|inr }}</div>
+    <div class="kpi-sub" id="kpi-grand-sub">
+      {% if bill.apply_tds %}
+        Less 1% TDS: -₹ {{ bill.tds_amount|inr }} • Net: <strong>₹ {{ bill.net_payable|inr }}</strong>
+      {% else %}
+        Incl. GST (No TDS cut)
+      {% endif %}
+    </div>
+  </div>
+  <div class="kpi-card success">
+    <div class="kpi-label">Total Steel (Sariya)</div>
+    <div class="kpi-value" id="kpi-steel-kg">{{ bill.total_steel_weight_kg|inr }} kg</div>
+    <div class="kpi-sub" id="kpi-steel-mt">{{ bill.total_steel_weight_mt|floatformat:3 }} MT</div>
+  </div>
+</div>
+
+<div class="tabs">
+  <a href="?tab=abstract" class="tab-btn {% if active_tab == 'abstract' %}active{% endif %}">
+    1. ABSTRACT SHEET
+    <span class="tab-badge">{{ bill.abstract_items.count }}</span>
+  </a>
+  <a href="?tab=measurement" class="tab-btn {% if active_tab == 'measurement' %}active{% endif %}">
+    2. MEASUREMENT SHEET
+    <span class="tab-badge">{{ bill.measurement_sections.count }}</span>
+  </a>
+  <a href="?tab=sariya" class="tab-btn {% if active_tab == 'sariya' %}active{% endif %}">
+    3. SARIYA (STEEL WORK)
+    <span class="tab-badge">{{ bill.steel_sections.count }}</span>
+  </a>
+</div>
+
+{% if active_tab == 'abstract' %}
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">ABSTRACT SHEET</h2>
+      <span class="text-muted" style="font-size: 12px;">Click any cell to edit inline (auto-saves). Link quantity to a Measurement Section or Sariya Steel total, or enter manually.</span>
+    </div>
+    <a href="{% url 'billing:bill_print' bill.id %}?sheets=abstract" class="btn btn-sm" target="_blank">Print Abstract</a>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th style="width: 65px;">S. No.</th>
+          <th>Description</th>
+          <th style="width: 90px;">UNIT</th>
+          <th style="width: 220px;">Qty Source</th>
+          <th style="width: 130px;">QUANTITY</th>
+          <th style="width: 120px;">RATE (₹)</th>
+          <th style="width: 150px;">AMOUNT (₹)</th>
+          <th style="width: 150px;">REMARK</th>
+          <th style="width: 55px;">Del</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in bill.abstract_items.all %}
+          <tr class="abstract-row" data-update-url="{% url 'billing:abstract_item_update' item.id %}">
+            <td><input class="cell-input center" data-field="serial_no" value="{{ item.serial_no }}"></td>
+            <td><input class="cell-input" data-field="description" value="{{ item.description }}"></td>
+            <td><input class="cell-input center" data-field="unit" value="{{ item.unit }}" placeholder="Sq.ft"></td>
+            <td>
+              <div style="display: flex; flex-direction: column; gap: 4px;">
+                <select class="cell-select" data-field="source_type">
+                  {% for val, label in source_choices %}
+                    <option value="{{ val }}" {% if item.source_type == val %}selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+                <select class="cell-select" data-field="measurement_section">
+                  <option value="">-- Select Measurement Section --</option>
+                  {% for sec in bill.measurement_sections.all %}
+                    <option value="{{ sec.id }}" {% if item.measurement_section_id == sec.id %}selected{% endif %}>
+                      {{ sec.title }} ({{ sec.total_quantity|num2 }})
+                    </option>
+                  {% endfor %}
+                </select>
+                <select class="cell-select" data-field="steel_section">
+                  <option value="">All Steel Sections ({{ bill.total_steel_weight_kg|num2 }} kg)</option>
+                  {% for ssec in bill.steel_sections.all %}
+                    <option value="{{ ssec.id }}" {% if item.steel_section_id == ssec.id %}selected{% endif %}>
+                      {{ ssec.serial_no }}. {{ ssec.title }} ({{ ssec.total_weight|num2 }} kg)
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+            </td>
+            <td class="text-right num">
+              <input class="cell-input num" type="number" step="any" data-field="manual_quantity" value="{{ item.manual_quantity|clean_num }}">
+              <span class="abs-qty-display fw-bold">{{ item.quantity|inr }}</span>
+            </td>
+            <td>
+              <input class="cell-input num" type="number" step="any" data-field="rate" value="{{ item.rate|clean_num }}">
+            </td>
+            <td class="text-right num fw-bold abs-amount">₹ {{ item.amount|inr }}</td>
+            <td><input class="cell-input" data-field="remark" value="{{ item.remark }}"></td>
+            <td class="text-center">
+              <form method="post" action="{% url 'billing:abstract_item_delete' item.id %}" style="margin: 0;" onsubmit="return confirm('Remove this item?');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-danger btn-xs">×</button>
+              </form>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="9" class="text-center text-muted" style="padding: 20px;">
+              No items in Abstract Sheet yet. Add one below or send a section from Measurement / Sariya!
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr class="total-row">
+          <td colspan="6" class="text-right">Total</td>
+          <td class="text-right num" id="abs-subtotal">₹ {{ bill.subtotal_amount|inr }}</td>
+          <td colspan="2"></td>
+        </tr>
+        <tr>
+          <td colspan="6" class="text-right">S GST {{ bill.sgst_rate|clean_num }}%</td>
+          <td class="text-right num" id="abs-sgst">₹ {{ bill.sgst_amount|inr }}</td>
+          <td colspan="2"></td>
+        </tr>
+        <tr>
+          <td colspan="6" class="text-right">C GST {{ bill.cgst_rate|clean_num }}%</td>
+          <td class="text-right num" id="abs-cgst">₹ {{ bill.cgst_amount|inr }}</td>
+          <td colspan="2"></td>
+        </tr>
+        <tr class="grand-row">
+          <td colspan="6" class="text-right">Grand Total</td>
+          <td class="text-right num" id="abs-grand-total">₹ {{ bill.grand_total|inr }}</td>
+          <td colspan="2"></td>
+        </tr>
+        <tr id="abs-tds-row" class="{% if bill.apply_tds %}deduction-row{% endif %}">
+          <td colspan="6" class="text-right">
+            <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: {% if bill.apply_tds %}700{% else %}500{% endif %};">
+              <input type="checkbox" id="toggle-apply-tds" data-url="{% url 'billing:bill_toggle_tds' bill.id %}" {% if bill.apply_tds %}checked{% endif %}>
+              Less: TDS 1% (on Subtotal)
+            </label>
+          </td>
+          <td class="text-right num {% if bill.apply_tds %}text-danger{% else %}text-muted{% endif %}" id="abs-tds">
+            {% if bill.apply_tds %}- ₹ {{ bill.tds_amount|inr }}{% else %}₹ 0.00{% endif %}
+          </td>
+          <td colspan="2" class="text-muted" style="font-size: 11px;">Optional 1% TDS cut</td>
+        </tr>
+        <tr class="grand-row" id="abs-net-payable-row" {% if not bill.apply_tds %}style="display: none;"{% endif %}>
+          <td colspan="6" class="text-right">Net Payable (After 1% TDS)</td>
+          <td class="text-right num" id="abs-net-payable">₹ {{ bill.net_payable|inr }}</td>
+          <td colspan="2"></td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+
+  <form method="post" action="{% url 'billing:abstract_item_add' bill.id %}" class="inline-add-bar">
+    {% csrf_token %}
+    <strong>+ Add Item:</strong>
+    <input name="serial_no" placeholder="S.No" style="width: 65px;">
+    <input name="description" placeholder="Description (e.g. Ground Floor)" required style="min-width: 220px; flex: 1;">
+    <input name="unit" placeholder="Unit (Sq.ft / Kg)" style="width: 110px;">
+    <select name="source_type">
+      {% for val, label in source_choices %}
+        <option value="{{ val }}">{{ label }}</option>
+      {% endfor %}
+    </select>
+    <select name="measurement_section">
+      <option value="">Meas. Section (optional)</option>
+      {% for sec in bill.measurement_sections.all %}
+        <option value="{{ sec.id }}">{{ sec.title }}</option>
+      {% endfor %}
+    </select>
+    <input name="manual_quantity" type="number" step="any" placeholder="Qty" style="width: 110px;">
+    <input name="rate" type="number" step="any" placeholder="Rate (₹)" style="width: 110px;" required>
+    <input name="remark" placeholder="Remark" style="width: 130px;">
+    <button type="submit" class="btn btn-accent btn-sm">Add to Abstract</button>
+  </form>
+</div>
+{% endif %}
+
+{% if active_tab == 'measurement' %}
+<div class="flex-row justify-between" style="margin-bottom: 14px;">
+  <div>
+    <h2 style="margin: 0; font-size: 17px;">MEASUREMENT OF {{ bill.building_name|upper }}</h2>
+    <span class="text-muted" style="font-size: 12px;">Use <strong>Nos 1 = -1</strong> for deductions (Cutout, Lift Cutout, Less). Blank Breadth/Height is ignored automatically.</span>
+  </div>
+  <form method="post" action="{% url 'billing:measurement_section_add' bill.id %}" class="flex-row" style="margin: 0;">
+    {% csrf_token %}
+    <input name="title" placeholder="New Section Title (e.g. Second Floor)" required style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 230px;">
+    <button type="submit" class="btn btn-accent btn-sm">+ Add Section</button>
+  </form>
+</div>
+
+{% for sec in bill.measurement_sections.all %}
+<div class="card measurement-section-card">
+  <div class="card-header">
+    <div class="flex-row" style="gap: 10px;">
+      <span class="pill">Section {{ sec.serial_no }}</span>
+      <form method="post" action="{% url 'billing:measurement_section_update' sec.id %}" class="flex-row" style="margin: 0; gap: 6px;">
+        {% csrf_token %}
+        <input name="title" value="{{ sec.title }}" style="font-weight: 700; font-size: 14px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 5px; min-width: 220px;">
+        <button type="submit" class="btn btn-xs">Rename</button>
+      </form>
+    </div>
+    <div class="flex-row" style="gap: 8px;">
+      <form method="post" action="{% url 'billing:measurement_section_send_to_abstract' sec.id %}" style="margin: 0;">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-primary btn-xs">Link / Send to Abstract →</button>
+      </form>
+      <form method="post" action="{% url 'billing:measurement_section_delete' sec.id %}" style="margin: 0;" onsubmit="return confirm('Delete section {{ sec.title|escapejs }} and all its rows?');">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-danger btn-xs">Delete Section</button>
+      </form>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th style="width: 60px;">S.No.</th>
+          <th>Particulars</th>
+          <th style="width: 80px;">Nos 1</th>
+          <th style="width: 80px;">Nos 2</th>
+          <th style="width: 105px;">Length</th>
+          <th style="width: 105px;">Breadth</th>
+          <th style="width: 105px;">Height</th>
+          <th style="width: 125px;">Quantity</th>
+          <th style="width: 140px;">Remark</th>
+          <th style="width: 50px;">Del</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in sec.rows.all %}
+          <tr class="measurement-row {% if row.quantity < 0 %}deduction-row{% endif %}" data-update-url="{% url 'billing:measurement_row_update' row.id %}">
+            <td><input class="cell-input center" data-field="serial_no" value="{{ row.serial_no }}"></td>
+            <td><input class="cell-input" data-field="particulars" value="{{ row.particulars }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="nos_1" value="{{ row.nos_1|clean_num }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="nos_2" value="{{ row.nos_2|clean_num }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="length" value="{{ row.length|clean_num }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="breadth" value="{{ row.breadth|clean_num }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="height" value="{{ row.height|clean_num }}"></td>
+            <td class="text-right num fw-bold meas-qty">{{ row.quantity|inr }}</td>
+            <td><input class="cell-input" data-field="remark" value="{{ row.remark }}"></td>
+            <td class="text-center">
+              <form method="post" action="{% url 'billing:measurement_row_delete' row.id %}" style="margin: 0;">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-danger btn-xs">×</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr class="total-row">
+          <td colspan="7" class="text-right">Total ({{ sec.title }})</td>
+          <td class="text-right num meas-section-total">{{ sec.total_quantity|inr }}</td>
+          <td colspan="2"></td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+  <form method="post" action="{% url 'billing:measurement_row_add' sec.id %}" class="inline-add-bar">
+    {% csrf_token %}
+    <strong>+ Row:</strong>
+    <input name="particulars" placeholder="Particulars (e.g. Cutout / Slab)" style="min-width: 180px; flex: 1;">
+    <input name="nos_1" type="number" step="any" value="1" placeholder="Nos 1" style="width: 75px;" title="Use -1 for Less / Cutout">
+    <input name="nos_2" type="number" step="any" value="1" placeholder="Nos 2" style="width: 75px;">
+    <input name="length" type="number" step="any" placeholder="Length" style="width: 95px;">
+    <input name="breadth" type="number" step="any" placeholder="Breadth" style="width: 95px;">
+    <input name="height" type="number" step="any" placeholder="Height" style="width: 95px;">
+    <input name="remark" placeholder="Remark" style="width: 120px;">
+    <button type="submit" class="btn btn-primary btn-sm">Add Row</button>
+  </form>
+</div>
+{% empty %}
+<div class="card">
+  <div class="card-body text-center text-muted" style="padding: 28px;">
+    No Measurement Sections yet. Create one above (e.g. "Building C 76", "Ground Floor").
+  </div>
+</div>
+{% endfor %}
+{% endif %}
+
+{% if active_tab == 'sariya' %}
+<div class="flex-row justify-between" style="margin-bottom: 14px;">
+  <div>
+    <h2 style="margin: 0; font-size: 17px;">MEASUREMENT OF STEEL WORK (SARIYA)</h2>
+    <span class="text-muted" style="font-size: 12px;">
+      Type expressions like <code>16x10</code> in <strong>Calc. Of Nos</strong> to auto-fill <strong>No. Bar</strong>.
+      Unit weights (kg/m): 8mm=0.395, 10mm=0.62, 12mm=0.89, 16mm=1.58, 20mm=2.47, 25mm=3.858, 28mm=4.839, 32mm=6.32.
+    </span>
+  </div>
+  <form method="post" action="{% url 'billing:steel_section_add' bill.id %}" class="flex-row" style="margin: 0;">
+    {% csrf_token %}
+    <input name="title" placeholder="New Steel Section (e.g. Steel 7.2)" required style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 220px;">
+    <button type="submit" class="btn btn-accent btn-sm">+ Add Steel Section</button>
+  </form>
+</div>
+
+{% for sec in bill.steel_sections.all %}
+{% with sec_weights=sec.weights_by_dia %}
+<div class="card steel-section-card">
+  <div class="card-header">
+    <div class="flex-row" style="gap: 10px;">
+      <span class="pill pill-steel">{{ sec.serial_no }}. {{ sec.title }}</span>
+      <span class="fw-bold sec-total-weight">{{ sec.total_weight|inr }} kg</span>
+    </div>
+    <div class="flex-row" style="gap: 6px;">
+      <form method="post" action="{% url 'billing:steel_section_send_to_abstract' sec.id %}" style="margin: 0;">
+        {% csrf_token %}
+        <input type="hidden" name="unit" value="Kg">
+        <button type="submit" class="btn btn-primary btn-xs">Send Kg to Abstract →</button>
+      </form>
+      <form method="post" action="{% url 'billing:steel_section_send_to_abstract' sec.id %}" style="margin: 0;">
+        {% csrf_token %}
+        <input type="hidden" name="unit" value="MT">
+        <button type="submit" class="btn btn-xs">Send MT to Abstract →</button>
+      </form>
+      <form method="post" action="{% url 'billing:steel_section_delete' sec.id %}" style="margin: 0;" onsubmit="return confirm('Delete steel section {{ sec.title|escapejs }}?');">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-danger btn-xs">Delete</button>
+      </form>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th style="width: 45px;">S.No</th>
+          <th style="min-width: 145px;">Description</th>
+          <th style="width: 78px;">Dia/MM</th>
+          <th style="width: 90px;">Calc. Nos</th>
+          <th style="width: 65px;">Shape</th>
+          <th style="width: 75px;">No. Bar</th>
+          <th style="width: 82px;">Cut. Len</th>
+          <th style="width: 92px;">Total Cut.</th>
+          {% for dia in steel_diameters %}
+            <th style="width: 75px;">{{ dia }} mm</th>
+          {% endfor %}
+          <th style="width: 44px;">Del</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in sec.rows.all %}
+          {% with row_weights=row.weights_by_dia %}
+          <tr class="steel-row" data-update-url="{% url 'billing:steel_row_update' row.id %}">
+            <td><input class="cell-input center" data-field="serial_no" value="{{ row.serial_no }}"></td>
+            <td><input class="cell-input" data-field="description" value="{{ row.description }}"></td>
+            <td>
+              <select class="cell-select" data-field="diameter">
+                {% for dia in steel_diameters %}
+                  <option value="{{ dia }}" {% if row.diameter == dia %}selected{% endif %}>{{ dia }}</option>
+                {% endfor %}
+              </select>
+            </td>
+            <td><input class="cell-input center" data-field="calc_nos" value="{{ row.calc_nos }}"></td>
+            <td><input class="cell-input center" data-field="shape" value="{{ row.shape }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="no_of_bars" value="{{ row.no_of_bars|clean_num }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="cutting_length" value="{{ row.cutting_length|clean_num }}"></td>
+            <td class="text-right num fw-bold steel-total-cl">{{ row.total_cutting_length|inr }}</td>
+            {% for dia in steel_diameters %}
+              {% with w=row_weights|get_item:dia %}
+                <td class="text-right num steel-w-{{ dia }}">{% if w %}{{ w|inr }}{% endif %}</td>
+              {% endwith %}
+            {% endfor %}
+            <td class="text-center">
+              <form method="post" action="{% url 'billing:steel_row_delete' row.id %}" style="margin: 0;">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-danger btn-xs">×</button>
+              </form>
+            </td>
+          </tr>
+          {% endwith %}
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr class="total-row">
+          <td colspan="8" class="text-right">Total ({{ sec.title }}) — Weight: <span class="sec-total-weight">{{ sec.total_weight|inr }} kg</span></td>
+          {% for dia in steel_diameters %}
+            <td class="text-right num sec-w-{{ dia }}">{{ sec_weights|get_item:dia|inr }}</td>
+          {% endfor %}
+          <td></td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+  <form method="post" action="{% url 'billing:steel_row_add' sec.id %}" class="inline-add-bar">
+    {% csrf_token %}
+    <strong>+ Bar Row:</strong>
+    <input name="description" placeholder="Description (e.g. Column Vertical, Ring)" style="min-width: 170px; flex: 1;">
+    <select name="diameter">
+      {% for dia in steel_diameters %}
+        <option value="{{ dia }}">{{ dia }} mm</option>
+      {% endfor %}
+    </select>
+    <input name="calc_nos" class="add-calc-nos" placeholder="Calc Nos (e.g. 16x10)" style="width: 130px;">
+    <input name="shape" placeholder="Shape" style="width: 70px;">
+    <input name="no_of_bars" class="add-no-bars" type="number" step="any" placeholder="No. Bar" style="width: 90px;" required>
+    <input name="cutting_length" type="number" step="any" placeholder="Cutting Len" style="width: 105px;" required>
+    <button type="submit" class="btn btn-primary btn-sm">Add Bar Row</button>
+  </form>
+</div>
+{% endwith %}
+{% empty %}
+<div class="card">
+  <div class="card-body text-center text-muted" style="padding: 28px;">
+    No Steel Sections yet. Create one above (e.g. "Steel 3.6", "Steel 6.9").
+  </div>
+</div>
+{% endfor %}
+
+{% if bill.steel_sections.exists %}
+<div class="card">
+  <div class="card-header">
+    <h3 class="card-title">All Steel Sections — Diameter Summary (Kg)</h3>
+    <span class="fw-bold" style="font-size: 15px;">Grand Total: {{ bill.total_steel_weight_kg|inr }} kg ({{ bill.total_steel_weight_mt|floatformat:3 }} MT)</span>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          {% for dia in steel_diameters %}
+            <th>{{ dia }} mm (Kg)</th>
+          {% endfor %}
+          <th>Total Weight (Kg)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="grand-row">
+          {% for dia in steel_diameters %}
+            <td class="text-right num" id="bill-w-{{ dia }}">{{ bill.steel_weights_by_dia|get_item:dia|inr }}</td>
+          {% endfor %}
+          <td class="text-right num">{{ bill.total_steel_weight_kg|inr }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

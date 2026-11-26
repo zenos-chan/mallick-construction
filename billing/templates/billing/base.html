@@ -1,0 +1,60 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}Mallick Construction — R.A. Billing{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'billing/styles.css' %}">
+  {% block extra_head %}{% endblock %}
+</head>
+<body>
+  <header class="topbar no-print">
+    <a href="{% url 'billing:dashboard' %}" class="brand">
+      <span class="brand-badge">MC</span>
+      <span>
+        MALLICK CONSTRUCTION
+        <span class="brand-sub">Engineer &amp; Contractor • R.A. Billing System</span>
+      </span>
+    </a>
+    <nav class="nav-links">
+      {% if user.is_authenticated %}
+        <a href="{% url 'billing:dashboard' %}" class="nav-link">Work Sites</a>
+        <a href="{% url 'billing:all_bills' %}" class="nav-link">All Bills</a>
+        <a href="{% url 'billing:work_site_create' %}" class="nav-link">+ New Work Site</a>
+        <a href="{% url 'billing:bill_create' %}" class="nav-link">+ New Bill</a>
+        <a href="{% url 'billing:public_site_manager' %}" class="nav-link">Website &amp; Inquiries</a>
+        <a href="{% url 'billing:company_settings' %}" class="nav-link">Company Profile</a>
+        <a href="{% url 'billing:public_home' %}" class="nav-link" target="_blank">View Client Site ↗</a>
+        {% if user.is_staff %}
+          <a href="{% url 'billing:user_list' %}" class="nav-link">Users</a>
+        {% endif %}
+        <a href="{% url 'password_change' %}" class="nav-link" title="Change Password">{{ user.username }}</a>
+        <form method="post" action="{% url 'logout' %}" style="margin: 0;">
+          {% csrf_token %}
+          <button type="submit" class="nav-link" style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.2); cursor: pointer; font: inherit;">Logout</button>
+        </form>
+      {% else %}
+        <a href="{% url 'login' %}" class="nav-link">Sign In</a>
+      {% endif %}
+    </nav>
+  </header>
+
+  <main class="container">
+    {% if messages %}
+      <div class="messages no-print">
+        {% for message in messages %}
+          <div class="alert alert-{{ message.tags|default:'info' }}">{{ message }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    {% block content %}{% endblock %}
+  </main>
+
+  <div id="save-indicator" class="save-indicator">Saved ✓</div>
+  <script src="{% static 'billing/bill_editor.js' %}?v=20261126-tds"></script>
+  {% block extra_js %}{% endblock %}
+</body>
+</html>
