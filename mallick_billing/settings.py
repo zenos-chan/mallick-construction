@@ -101,22 +101,58 @@ WSGI_APPLICATION = 'mallick_billing.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASE_URL = os.environ.get('DATABASE_URL', '').strip()
-if DATABASE_URL:
-    DATABASES = {
-        'default': dj_database_url.parse(
-            DATABASE_URL,
+def _build_database_config() -> dict:
+    """Resolve database settings from environment variables, falling back to local SQLite."""
+    raw_url = (
+        os.environ.get('DATABASE_URL')
+        or os.environ.get('POSTGRES_URL')
+        or os.environ.get('POSTGRES_PRISMA_URL')
+        or os.environ.get('POSTGRES_URL_NON_POOLING')
+        or os.environ.get('NEON_DATABASE_URL')
+        or ''
+    ).strip()
+
+    # Handle accidental `psql '...'` or quoted connection strings pasted into env vars.
+    if raw_url.lower().startswith('psql '):
+        raw_url = raw_url[5:].strip()
+    if len(raw_url) >= 2 and raw_url[0] == raw_url[-1] and raw_url[0] in ("'", '"'):
+        raw_url = raw_url[1:-1].strip()
+
+    if raw_url:
+        cfg = dj_database_url.parse(
+            raw_url,
             conn_max_age=600,
             ssl_require=not DEBUG,
         )
-    }
-else:
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
+        if 'postgresql' in cfg.get('ENGINE', '') and not cfg.get('NAME'):
+            cfg['NAME'] = (
+                os.environ.get('PGDATABASE')
+                or os.environ.get('POSTGRES_DATABASE')
+                or 'postgres'
+            ).strip()
+        return cfg
+
+    if os.environ.get('PGHOST') and os.environ.get('PGUSER'):
+        return {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': (os.environ.get('PGDATABASE') or os.environ.get('POSTGRES_DATABASE') or 'postgres').strip(),
+            'USER': os.environ.get('PGUSER', '').strip(),
+            'PASSWORD': os.environ.get('PGPASSWORD', ''),
+            'HOST': os.environ.get('PGHOST', '').strip(),
+            'PORT': os.environ.get('PGPORT', '5432').strip(),
+            'CONN_MAX_AGE': 600,
+            'OPTIONS': {'sslmode': 'require'} if not DEBUG else {},
         }
+
+    return {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': BASE_DIR / 'db.sqlite3',
     }
+
+
+DATABASES = {
+    'default': _build_database_config(),
+}
 
 
 # Password validation

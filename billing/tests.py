@@ -587,3 +587,25 @@ class PublicClientWebsiteTests(TestCase):
         resp2 = self.client.get(reverse('billing:public_home'))
         self.assertContains(resp2, 'Naya Raipur Office Annex')
         self.assertContains(resp2, 'Neha Tiwari')
+
+    def test_database_url_missing_name_fallback(self):
+        import os
+        from unittest.mock import patch
+
+        from mallick_billing.settings import _build_database_config
+
+        with patch.dict(os.environ, {'DATABASE_URL': 'postgresql://u:p@db.example.com:5432?sslmode=require'}, clear=False):
+            cfg = _build_database_config()
+            self.assertEqual(cfg['ENGINE'], 'django.db.backends.postgresql')
+            self.assertEqual(cfg['NAME'], 'postgres')
+
+        with patch.dict(
+            os.environ,
+            {
+                'DATABASE_URL': "psql 'postgresql://u:p@db.example.com:5432/'",
+                'PGDATABASE': 'neondb',
+            },
+            clear=False,
+        ):
+            cfg = _build_database_config()
+            self.assertEqual(cfg['NAME'], 'neondb')

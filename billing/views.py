@@ -11,7 +11,7 @@ from django.contrib.auth import get_user_model, login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.views import LoginView
-from django.db import transaction
+from django.db import OperationalError, ProgrammingError, transaction
 from django.db.models import Q
 from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -139,9 +139,18 @@ def _extract_phones(phone_str: str) -> list[str]:
 
 def public_landing(request):
     """Public client-facing landing page for Mallick Construction."""
-    company = CompanyProfile.get_default()
-    projects = list(ShowcaseProject.objects.filter(is_featured=True))
-    reviews = list(ClientReview.objects.filter(is_published=True))
+    try:
+        company = CompanyProfile.get_default()
+        projects = list(ShowcaseProject.objects.filter(is_featured=True))
+        reviews = list(ClientReview.objects.filter(is_published=True))
+        active_sites_count = WorkSite.objects.filter(status=WorkSite.STATUS_ACTIVE).count()
+    except (OperationalError, ProgrammingError):
+        # Allow the public landing page to render cleanly before migrations run on a fresh DB.
+        company = CompanyProfile()
+        projects = []
+        reviews = []
+        active_sites_count = 0
+
     phones = _extract_phones(company.phone)
     avg_rating = (
         round(sum(r.rating for r in reviews) / len(reviews), 1)
@@ -158,7 +167,7 @@ def public_landing(request):
             'projects': projects,
             'reviews': reviews,
             'avg_rating': avg_rating,
-            'active_sites_count': WorkSite.objects.filter(status=WorkSite.STATUS_ACTIVE).count(),
+            'active_sites_count': active_sites_count,
             'inquiry_form': ClientInquiryForm(),
         },
     )
