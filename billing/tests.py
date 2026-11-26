@@ -609,3 +609,12 @@ class PublicClientWebsiteTests(TestCase):
         ):
             cfg = _build_database_config()
             self.assertEqual(cfg['NAME'], 'neondb')
+
+    def test_ensure_vercel_migrations_noop_when_up_to_date(self):
+        from unittest.mock import patch
+
+        from mallick_billing.wsgi import _ensure_vercel_migrations
+
+        with patch('django.core.management.call_command') as mock_call:
+            _ensure_vercel_migrations()
+            mock_call.assert_not_called()
