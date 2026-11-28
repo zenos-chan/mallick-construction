@@ -673,7 +673,7 @@ class SiteQuotationTests(TestCase):
         self.assertEqual(api_resp.status_code, 200)
         self.assertEqual(api_resp.json()['quotation_number'], 'RLH-01/2026/QTN-01')
 
-        # Create quotation with pre-loaded 2026 rate list
+        # Create quotation with pre-loaded 2026 rate list (per-unit rates, no quantities/totals)
         resp = self.client.post(reverse('billing:site_quotation_create', args=[site.id]), {
             'work_site': site.id,
             'client_name': site.client_name,
@@ -684,10 +684,6 @@ class SiteQuotationTests(TestCase):
             'valid_until': '2026-12-28',
             'subject': 'Quotation for Warehouse RCC & Brick Work',
             'status': SiteQuotation.STATUS_DRAFT,
-            'quotation_mode': SiteQuotation.MODE_BOQ,
-            'sgst_rate': '9.00',
-            'cgst_rate': '9.00',
-            'include_gst_in_total': 'on',
             'contractor_name': 'MALLICK CONSTRUCTION',
             'contractor_tagline': 'Engineer & Contractor',
             'contractor_address': 'MANA CAMP, RAIPUR, CHHATTISGARH',
@@ -700,10 +696,11 @@ class SiteQuotationTests(TestCase):
         self.assertEqual(resp.status_code, 302)
         qtn = SiteQuotation.objects.get(work_site=site)
         self.assertEqual(qtn.quotation_number, 'RLH-01/2026/QTN-01')
+        self.assertEqual(qtn.quotation_mode, SiteQuotation.MODE_RATE_LIST)
         self.assertEqual(qtn.items.count(), 12)
         self.assertEqual(site.suggest_next_quotation_number(datetime.date(2026, 11, 28)), 'RLH-01/2026/QTN-02')
 
-        # Inline AJAX update: set ±6.00m (+10%) and quantity=10 on PCC Work (base rate 2800 -> 3080, amt 30800)
+        # Inline AJAX update: set ±6.00m (+10%) on PCC Work (base rate 2800 -> 3080 per CUM)
         pcc_item = qtn.items.get(description__icontains='PCC Work')
         upd = self.client.post(
             reverse('billing:quotation_item_update', args=[pcc_item.id]),
@@ -711,7 +708,6 @@ class SiteQuotationTests(TestCase):
                 'base_rate': '2800',
                 'extra_height_slabs': '1',
                 'rate': '2800',
-                'quantity': '10',
             }),
             content_type='application/json',
             HTTP_X_REQUESTED_WITH='XMLHttpRequest',
@@ -719,9 +715,6 @@ class SiteQuotationTests(TestCase):
         self.assertEqual(upd.status_code, 200)
         payload = upd.json()
         self.assertEqual(payload['item']['rate'], '3080.00')
-        self.assertEqual(payload['item']['amount'], '30800.00')
-        self.assertEqual(payload['summary']['subtotal_amount'], '30800.00')
-        self.assertEqual(payload['summary']['grand_total'], '36344.00')
 
         # Bulk apply height (±9.00m => +20%) skips labour items
         self.client.post(reverse('billing:quotation_apply_height', args=[qtn.id]), {'extra_height_slabs': '2'})
@@ -731,18 +724,25 @@ class SiteQuotationTests(TestCase):
         self.assertEqual(labour_item.extra_height_slabs, 0)
         self.assertEqual(labour_item.rate, Decimal('600.00'))
 
-        # Print & Excel export views
-        self.assertEqual(self.client.get(reverse('billing:quotation_detail', args=[qtn.id])).status_code, 200)
+        # Detail & Print views show per-unit rates without quantity/total amount columns
+        detail_resp = self.client.get(reverse('billing:quotation_detail', args=[qtn.id]))
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertNotContains(detail_resp, 'Estimated Grand Total')
+        self.assertNotContains(detail_resp, 'Est. Qty')
+
         print_resp = self.client.get(reverse('billing:quotation_print', args=[qtn.id]) + '?paper=a4&letterpad=0')
         self.assertEqual(print_resp.status_code, 200)
         self.assertContains(print_resp, 'RLH-01/2026/QTN-01')
         self.assertContains(print_resp, '22FRBPM1596N1ZE')
+        self.assertContains(print_resp, 'Rate / Unit')
+        self.assertNotContains(print_resp, 'Estimated Grand Total')
 
         xlsx_resp = self.client.get(reverse('billing:quotation_export_excel', args=[qtn.id]))
         self.assertEqual(xlsx_resp.status_code, 200)
         wb = export_quotation_to_workbook(qtn)
         ws = wb['QUOTATION']
-        self.assertEqual(ws['G10'].value, '=E10*F10')
+        self.assertEqual(ws['E9'].value, 'Rate / Unit (₹)')
+        self.assertEqual(ws['E10'].value, 3360.0)
 
         # Convert Quotation -> R.A. Bill
         conv_resp = self.client.post(reverse('billing:quotation_create_bill', args=[qtn.id]))

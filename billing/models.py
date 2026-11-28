@@ -740,7 +740,7 @@ class SiteQuotation(models.Model):
         'Quotation Format',
         max_length=20,
         choices=MODE_CHOICES,
-        default=MODE_BOQ,
+        default=MODE_RATE_LIST,
     )
 
     sgst_rate = models.DecimalField('S GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))

@@ -1475,7 +1475,6 @@ def quotation_list(request):
         quotations = quotations.filter(status=status_filter)
 
     q_list = list(quotations)
-    total_quoted = sum((q.grand_total for q in q_list), Decimal('0.00'))
     return render(
         request,
         'billing/quotation_list.html',
@@ -1485,7 +1484,6 @@ def quotation_list(request):
             'selected_site_id': site_id,
             'status_filter': status_filter,
             'status_choices': SiteQuotation.STATUS_CHOICES,
-            'total_quoted': total_quoted,
             'query': query,
             'rate_items_count': RateListItem.objects.filter(is_active=True).count(),
         },
@@ -1528,6 +1526,7 @@ def quotation_create(request, site_id=None):
         if form.is_valid():
             with transaction.atomic():
                 quotation = form.save(commit=False)
+                quotation.quotation_mode = SiteQuotation.MODE_RATE_LIST
                 if quotation.work_site is None:
                     quotation.work_site = WorkSite.get_or_create_for_names(
                         quotation.client_name, quotation.site_name
@@ -1535,6 +1534,12 @@ def quotation_create(request, site_id=None):
                     if quotation.site_location and not quotation.work_site.location:
                         quotation.work_site.location = quotation.site_location
                         quotation.work_site.save(update_fields=['location'])
+                if site is not None:
+                    quotation.sgst_rate = site.default_sgst_rate
+                    quotation.cgst_rate = site.default_cgst_rate
+                elif quotation.work_site is not None:
+                    quotation.sgst_rate = quotation.work_site.default_sgst_rate
+                    quotation.cgst_rate = quotation.work_site.default_cgst_rate
                 if not (quotation.quotation_number or '').strip():
                     quotation.quotation_number = quotation.work_site.suggest_next_quotation_number(
                         quotation_date=quotation.quotation_date

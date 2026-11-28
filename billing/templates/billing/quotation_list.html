@@ -8,7 +8,7 @@
   <div>
     <h1 style="margin: 0; font-size: 21px;">Site-Based Quotations</h1>
     <p class="text-muted" style="margin: 3px 0 0;">
-      Prepare site-specific BOQ &amp; Rate Card quotations using the 2026 Reference Rate List ({{ rate_items_count }} standard items)
+      Prepare site-specific per-unit rate quotations using the 2026 Reference Rate List ({{ rate_items_count }} standard items)
     </p>
   </div>
   <div class="flex-row">
@@ -22,11 +22,6 @@
     <div class="kpi-label">Total Quotations</div>
     <div class="kpi-value">{{ quotations|length }}</div>
     <div class="kpi-sub">Matching current filter</div>
-  </div>
-  <div class="kpi-card highlight">
-    <div class="kpi-label">Total Estimated Value</div>
-    <div class="kpi-value">₹ {{ total_quoted|inr }}</div>
-    <div class="kpi-sub">Incl. GST where enabled</div>
   </div>
   <div class="kpi-card success">
     <div class="kpi-label">Reference Rate Master</div>
@@ -68,10 +63,9 @@
           <th>Date</th>
           <th>Work Site</th>
           <th>Client</th>
-          <th>Format</th>
+          <th>Subject</th>
           <th>Status</th>
-          <th>Items</th>
-          <th>Est. Total (₹)</th>
+          <th>Rate Items</th>
           <th>Actions</th>
         </tr>
       </thead>
@@ -90,24 +84,13 @@
               {% endif %}
             </td>
             <td>{{ q.client_name }}</td>
-            <td class="text-center">
-              <span class="pill {% if q.quotation_mode == 'BOQ' %}pill-link{% endif %}">
-                {% if q.quotation_mode == 'BOQ' %}BOQ Estimate{% else %}Rate Card{% endif %}
-              </span>
-            </td>
+            <td>{{ q.subject }}</td>
             <td class="text-center">
               <span class="status-badge {% if q.status == 'APPROVED' %}COMPLETED{% elif q.status == 'SENT' %}ACTIVE{% else %}ON_HOLD{% endif %}">
                 {{ q.get_status_display }}
               </span>
             </td>
-            <td class="text-center">{{ q.items.count }}</td>
-            <td class="text-right num fw-bold">
-              {% if q.quotation_mode == 'BOQ' and q.has_quantities %}
-                ₹ {{ q.grand_total|inr }}
-              {% else %}
-                <span class="text-muted">Rate Schedule</span>
-              {% endif %}
-            </td>
+            <td class="text-center">{{ q.items.count }} items</td>
             <td>
               <div class="flex-row" style="gap: 5px; justify-content: center;">
                 <a href="{% url 'billing:quotation_detail' q.id %}" class="btn btn-primary btn-xs">Open</a>
@@ -122,7 +105,7 @@
           </tr>
         {% empty %}
           <tr>
-            <td colspan="9" class="text-center text-muted" style="padding: 28px;">
+            <td colspan="8" class="text-center text-muted" style="padding: 28px;">
               No site quotations yet. Click <strong>+ New Site Quotation</strong> to create one using the 2026 Reference Rate List.
             </td>
           </tr>

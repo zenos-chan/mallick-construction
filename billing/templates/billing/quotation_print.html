@@ -61,7 +61,6 @@
     .center { text-align: center; }
     .bold { font-weight: 700; }
     .total-bg { background: #f8fafc; font-weight: 700; }
-    .grand-bg { background: #e2e8f0; font-weight: 800; }
     .terms-box {
       margin-top: 14px;
       border: 1px solid #334155;
@@ -108,51 +107,43 @@
   <section class="page-sheet">
     <table>
       {% if not letterpad %}
-      <tr><td colspan="{% if quotation.quotation_mode == 'BOQ' %}8{% else %}6{% endif %}" class="hdr-title">{{ quotation.contractor_name|upper }}</td></tr>
-      <tr><td colspan="{% if quotation.quotation_mode == 'BOQ' %}8{% else %}6{% endif %}" class="hdr-sub">{{ quotation.contractor_address }}</td></tr>
+      <tr><td colspan="6" class="hdr-title">{{ quotation.contractor_name|upper }}</td></tr>
+      <tr><td colspan="6" class="hdr-sub">{{ quotation.contractor_address }}</td></tr>
       <tr>
-        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}4{% else %}3{% endif %}" class="center bold">
+        <td colspan="3" class="center bold">
           MOB:- {{ quotation.contractor_phone }}{% if quotation.contractor_gstin %} • GST NO:- {{ quotation.contractor_gstin }}{% endif %}
         </td>
-        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}4{% else %}3{% endif %}" class="center bold">
+        <td colspan="3" class="center bold">
           EMAIL:- {{ quotation.contractor_email }}
         </td>
       </tr>
       {% endif %}
       <tr>
-        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}8{% else %}6{% endif %}" class="hdr-sheet">
-          {% if quotation.quotation_mode == 'BOQ' %}SITE QUOTATION{% else %}SITE RATE QUOTATION{% endif %}
-        </td>
+        <td colspan="6" class="hdr-sheet">SITE RATE QUOTATION</td>
       </tr>
       <tr>
-        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}5{% else %}4{% endif %}" class="bold">Client: {{ quotation.client_name }}</td>
-        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}3{% else %}2{% endif %}" class="bold">Quotation No.: {{ quotation.quotation_number }}</td>
+        <td colspan="4" class="bold">Client: {{ quotation.client_name }}</td>
+        <td colspan="2" class="bold">Quotation No.: {{ quotation.quotation_number }}</td>
       </tr>
       <tr>
-        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}5{% else %}4{% endif %}" class="bold">
+        <td colspan="4" class="bold">
           Work Site: {{ quotation.site_name }}{% if quotation.site_location %} ({{ quotation.site_location }}){% endif %}
         </td>
-        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}3{% else %}2{% endif %}" class="bold">
+        <td colspan="2" class="bold">
           Date: {{ quotation.quotation_date|date:"d-m-Y" }}{% if quotation.valid_until %} • Valid Till: {{ quotation.valid_until|date:"d-m-Y" }}{% endif %}
         </td>
       </tr>
       <tr>
-        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}8{% else %}6{% endif %}"><strong>Subject:</strong> {{ quotation.subject }}</td>
+        <td colspan="6"><strong>Subject:</strong> {{ quotation.subject }}</td>
       </tr>
 
       <tr class="total-bg">
-        <th style="width: 48px;">S.No.</th>
+        <th style="width: 52px;">S.No.</th>
         <th>Work Description</th>
-        <th style="width: 65px;">Unit</th>
-        <th style="width: 110px;">Height Level</th>
-        {% if quotation.quotation_mode == 'BOQ' %}
-          <th style="width: 90px;">Est. Qty</th>
-          <th style="width: 105px;">Rate (₹)</th>
-          <th style="width: 125px;">Amount (₹)</th>
-        {% else %}
-          <th style="width: 125px;">Rate (₹)</th>
-        {% endif %}
-        <th style="width: 105px;">Remark</th>
+        <th style="width: 75px;">Unit</th>
+        <th style="width: 120px;">Height Level</th>
+        <th style="width: 135px;">Rate / Unit (₹)</th>
+        <th style="width: 120px;">Remark</th>
       </tr>
 
       {% for item in quotation.items.all %}
@@ -161,41 +152,10 @@
         <td>{{ item.description }}</td>
         <td class="center">{{ item.unit }}</td>
         <td class="center" style="font-size: 11px;">{{ item.height_label }}</td>
-        {% if quotation.quotation_mode == 'BOQ' %}
-          <td class="num">{% if item.quantity is not None %}{{ item.quantity|inr }}{% else %}-{% endif %}</td>
-          <td class="num">₹ {{ item.rate|inr }}</td>
-          <td class="num">₹ {{ item.amount|inr }}</td>
-        {% else %}
-          <td class="num bold">₹ {{ item.rate|inr }}</td>
-        {% endif %}
+        <td class="num bold">₹ {{ item.rate|inr }}</td>
         <td>{{ item.remark }}</td>
       </tr>
       {% endfor %}
-
-      {% if quotation.quotation_mode == 'BOQ' %}
-      <tr class="total-bg">
-        <td colspan="6" class="num">Estimated Subtotal</td>
-        <td class="num">₹ {{ quotation.subtotal_amount|inr }}</td>
-        <td></td>
-      </tr>
-      {% if quotation.include_gst_in_total %}
-      <tr>
-        <td colspan="6" class="num">S GST ({{ quotation.sgst_rate|clean_num }}%)</td>
-        <td class="num">₹ {{ quotation.sgst_amount|inr }}</td>
-        <td></td>
-      </tr>
-      <tr>
-        <td colspan="6" class="num">C GST ({{ quotation.cgst_rate|clean_num }}%)</td>
-        <td class="num">₹ {{ quotation.cgst_amount|inr }}</td>
-        <td></td>
-      </tr>
-      <tr class="grand-bg">
-        <td colspan="6" class="num">Estimated Grand Total (Incl. GST)</td>
-        <td class="num">₹ {{ quotation.grand_total|inr }}</td>
-        <td></td>
-      </tr>
-      {% endif %}
-      {% endif %}
     </table>
 
     {% if quotation.terms_and_conditions %}
