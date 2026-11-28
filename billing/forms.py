@@ -1,6 +1,15 @@
 from django import forms
 
-from .models import Bill, ClientInquiry, ClientReview, CompanyProfile, ShowcaseProject, WorkSite
+from .models import (
+    Bill,
+    ClientInquiry,
+    ClientReview,
+    CompanyProfile,
+    RateListItem,
+    ShowcaseProject,
+    SiteQuotation,
+    WorkSite,
+)
 
 
 class CompanyProfileForm(forms.ModelForm):
@@ -170,3 +179,60 @@ class ClientReviewForm(forms.ModelForm):
         widgets = {
             'quote': forms.Textarea(attrs={'rows': 3}),
         }
+
+
+class SiteQuotationForm(forms.ModelForm):
+    load_rate_list = forms.BooleanField(
+        required=False,
+        initial=True,
+        label='Pre-load 2026 Reference Rate List items (RATE_LIST_2026.xlsm)',
+        help_text='Automatically populate the quotation with the 12 standard items and rates from RATE_LIST_2026.xlsm.',
+    )
+
+    class Meta:
+        model = SiteQuotation
+        fields = [
+            'work_site',
+            'client_name',
+            'site_name',
+            'site_location',
+            'quotation_number',
+            'quotation_date',
+            'valid_until',
+            'subject',
+            'status',
+            'quotation_mode',
+            'sgst_rate',
+            'cgst_rate',
+            'include_gst_in_total',
+            'contractor_name',
+            'contractor_tagline',
+            'contractor_address',
+            'contractor_phone',
+            'contractor_email',
+            'contractor_gstin',
+            'terms_and_conditions',
+            'notes',
+        ]
+        widgets = {
+            'quotation_date': forms.DateInput(attrs={'type': 'date'}),
+            'valid_until': forms.DateInput(attrs={'type': 'date'}),
+            'contractor_address': forms.Textarea(attrs={'rows': 2}),
+            'terms_and_conditions': forms.Textarea(attrs={'rows': 4}),
+            'notes': forms.Textarea(attrs={'rows': 2}),
+        }
+
+    def __init__(self, *args, is_edit: bool = False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['quotation_number'].required = False
+        self.fields['quotation_number'].help_text = (
+            'Auto-generated from Work Site & Year (e.g. SITE/2026/QTN-01); edit freely or leave blank.'
+        )
+        if is_edit:
+            self.fields.pop('load_rate_list', None)
+
+
+class RateListItemForm(forms.ModelForm):
+    class Meta:
+        model = RateListItem
+        fields = ['serial_no', 'description', 'unit', 'rate', 'supports_height_escalation', 'is_active', 'order']

@@ -19,6 +19,7 @@
       {% csrf_token %}
       <button type="submit" class="btn">Load Reference Bill (AQ_RA_2)</button>
     </form>
+    <a href="{% url 'billing:quotation_create' %}" class="btn">+ New Quotation</a>
     <a href="{% url 'billing:bill_create' %}" class="btn">+ New Bill</a>
     <a href="{% url 'billing:work_site_create' %}" class="btn btn-accent">+ New Work Site</a>
   </div>
@@ -125,6 +126,7 @@
           </div>
           <div class="flex-row" style="gap: 6px;">
             <a href="{% url 'billing:work_site_detail' site.id %}" class="btn btn-primary btn-xs">Open Site</a>
+            <a href="{% url 'billing:site_quotation_create' site.id %}" class="btn btn-xs">+ Quote ({{ site.quotations.count }})</a>
             <a href="{% url 'billing:site_bill_create' site.id %}" class="btn btn-accent btn-xs">+ R.A. Bill</a>
           </div>
         </div>

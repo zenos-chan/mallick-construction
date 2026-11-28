@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 import io
@@ -19,17 +20,25 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
-from .excel_io import export_bill_to_workbook, import_bill_from_workbook
+from .excel_io import (
+    export_bill_to_workbook,
+    export_quotation_to_workbook,
+    import_bill_from_workbook,
+    sync_rate_list_from_reference,
+)
 from .forms import (
     BillForm,
     ClientInquiryForm,
     ClientReviewForm,
     CompanyProfileForm,
     ExcelImportForm,
+    RateListItemForm,
     ShowcaseProjectForm,
+    SiteQuotationForm,
     WorkSiteForm,
 )
 from .models import (
+    DEFAULT_QUOTATION_TERMS,
     STEEL_DIAMETERS,
     AbstractItem,
     Bill,
@@ -38,7 +47,10 @@ from .models import (
     CompanyProfile,
     MeasurementRow,
     MeasurementSection,
+    QuotationItem,
+    RateListItem,
     ShowcaseProject,
+    SiteQuotation,
     SteelRow,
     SteelSection,
     WorkSite,
@@ -202,6 +214,7 @@ def dashboard(request):
         'bills__abstract_items',
         'bills__measurement_sections__rows',
         'bills__steel_sections__rows',
+        'quotations__items',
     ).all()
 
     query = request.GET.get('q', '').strip()
@@ -234,6 +247,7 @@ def dashboard(request):
         (b.total_steel_weight_kg for b in unassigned_bills), Decimal('0')
     )
     total_bills_count = sum(s.bills.count() for s in sites) + len(unassigned_bills)
+    total_quotations_count = SiteQuotation.objects.count()
 
     return render(
         request,
@@ -242,6 +256,7 @@ def dashboard(request):
             'sites': sites,
             'unassigned_bills': unassigned_bills,
             'total_bills_count': total_bills_count,
+            'total_quotations_count': total_quotations_count,
             'total_all_bills': all_bills_qs.count(),
             'total_billed': total_billed,
             'total_steel_kg': total_steel_kg,
@@ -312,10 +327,12 @@ def work_site_detail(request, site_id):
             'bills__abstract_items',
             'bills__measurement_sections__rows',
             'bills__steel_sections__rows',
+            'quotations__items',
         ),
         id=site_id,
     )
     bills = list(site.bills.all())
+    quotations = list(site.quotations.all())
     import_form = ExcelImportForm(initial={'work_site': site})
     return render(
         request,
@@ -323,8 +340,10 @@ def work_site_detail(request, site_id):
         {
             'site': site,
             'bills': bills,
+            'quotations': quotations,
             'import_form': import_form,
             'suggested_bill_no': site.suggest_next_bill_number(),
+            'suggested_quotation_no': site.suggest_next_quotation_number(),
         },
     )
 
@@ -1271,4 +1290,665 @@ def client_review_delete(request, review_id):
     review.delete()
     messages.success(request, f'Removed review from "{name}".')
     return redirect('billing:public_site_manager')
+
+
+# ----------------- RATE LIST MASTER & SITE QUOTATIONS -----------------
+
+def _quotation_summary_dict(quotation: SiteQuotation) -> dict:
+    return {
+        'subtotal_amount': f'{quotation.subtotal_amount:.2f}',
+        'sgst_amount': f'{quotation.sgst_amount:.2f}',
+        'cgst_amount': f'{quotation.cgst_amount:.2f}',
+        'grand_total': f'{quotation.grand_total:.2f}',
+        'include_gst_in_total': quotation.include_gst_in_total,
+        'quotation_mode': quotation.quotation_mode,
+        'status': quotation.status,
+    }
+
+
+def _populate_quotation_from_rate_list(quotation: SiteQuotation, only_missing: bool = False) -> int:
+    """Append active RateListItem entries into a SiteQuotation."""
+    existing_ids = set()
+    if only_missing:
+        existing_ids = set(
+            quotation.items.filter(rate_list_item__isnull=False).values_list('rate_list_item_id', flat=True)
+        )
+
+    next_order = (quotation.items.count() or 0) + 1
+    added = 0
+    for r_item in RateListItem.objects.filter(is_active=True):
+        if only_missing and r_item.id in existing_ids:
+            continue
+        QuotationItem.objects.create(
+            quotation=quotation,
+            rate_list_item=r_item,
+            serial_no=r_item.serial_no or str(next_order),
+            description=r_item.description,
+            unit=r_item.unit,
+            base_rate=r_item.rate,
+            extra_height_slabs=0,
+            rate=r_item.rate,
+            quantity=None,
+            remark='',
+            order=next_order,
+        )
+        next_order += 1
+        added += 1
+    return added
+
+
+@billing_login_required
+def rate_list_manager(request):
+    """View and manage the 2026 Reference Rate List (RATE_LIST_2026.xlsm)."""
+    if request.method == 'POST':
+        form = RateListItemForm(request.POST)
+        if form.is_valid():
+            item = form.save(commit=False)
+            if not item.order:
+                item.order = (RateListItem.objects.count() or 0) + 1
+            if not item.serial_no:
+                item.serial_no = str(item.order)
+            item.save()
+            messages.success(request, f'Added rate item "{item.description}".')
+            return redirect('billing:rate_list_manager')
+        messages.error(request, 'Please check the rate item fields.')
+    else:
+        form = RateListItemForm(initial={
+            'serial_no': str((RateListItem.objects.count() or 0) + 1),
+            'supports_height_escalation': True,
+            'is_active': True,
+            'order': (RateListItem.objects.count() or 0) + 1,
+        })
+
+    items = list(RateListItem.objects.all())
+    ref_exists = (Path(settings.BASE_DIR) / 'RATE_LIST_2026.xlsm').exists()
+    return render(
+        request,
+        'billing/rate_list.html',
+        {
+            'items': items,
+            'form': form,
+            'ref_exists': ref_exists,
+            'default_terms': DEFAULT_QUOTATION_TERMS,
+        },
+    )
+
+
+@billing_login_required
+@require_POST
+def rate_list_sync(request):
+    ref_path = Path(settings.BASE_DIR) / 'RATE_LIST_2026.xlsm'
+    count = sync_rate_list_from_reference(ref_path)
+    src_label = 'RATE_LIST_2026.xlsm' if ref_path.exists() else 'default 2026 rate table'
+    messages.success(request, f'Synced {count} standard rate items from {src_label}.')
+    return redirect('billing:rate_list_manager')
+
+
+@billing_login_required
+@require_POST
+def rate_list_item_update(request, item_id):
+    item = get_object_or_404(RateListItem, id=item_id)
+    data = _payload(request)
+    if 'serial_no' in data:
+        item.serial_no = str(data.get('serial_no') or '').strip()
+    if 'description' in data and str(data.get('description') or '').strip():
+        item.description = str(data.get('description')).strip()
+    if 'unit' in data:
+        item.unit = str(data.get('unit') or '').strip()
+    if 'rate' in data:
+        item.rate = _dec(data.get('rate'), Decimal('0'))
+    if 'supports_height_escalation' in data:
+        val = data.get('supports_height_escalation')
+        item.supports_height_escalation = val if isinstance(val, bool) else str(val).lower() in ('1', 'true', 'yes', 'on')
+    if 'is_active' in data:
+        val = data.get('is_active')
+        item.is_active = val if isinstance(val, bool) else str(val).lower() in ('1', 'true', 'yes', 'on')
+    item.save()
+    if _is_ajax(request):
+        return JsonResponse({'ok': True, 'rate': f'{item.rate:.2f}'})
+    return redirect('billing:rate_list_manager')
+
+
+@billing_login_required
+@require_POST
+def rate_list_item_delete(request, item_id):
+    item = get_object_or_404(RateListItem, id=item_id)
+    desc = item.description
+    item.delete()
+    messages.success(request, f'Removed "{desc}" from master rate list.')
+    return redirect('billing:rate_list_manager')
+
+
+@billing_login_required
+def next_quotation_number_api(request):
+    """Return dynamic site+year Quotation number and site defaults for the quotation form."""
+    site_id = request.GET.get('site', '').strip()
+    date_str = request.GET.get('date', '').strip()
+    site_name = request.GET.get('site_name', '').strip()
+    client = request.GET.get('client', '').strip()
+
+    q_date = timezone.localdate()
+    if date_str:
+        try:
+            q_date = timezone.datetime.strptime(date_str, '%Y-%m-%d').date()
+        except ValueError:
+            pass
+
+    site = WorkSite.objects.filter(id=site_id).first() if site_id else None
+    suggested = WorkSite.suggest_quotation_number(
+        work_site=site,
+        site_name=site_name,
+        client_name=client,
+        quotation_date=q_date,
+    )
+    payload = {'quotation_number': suggested}
+    if site is not None:
+        payload['site'] = {
+            'client_name': site.client_name,
+            'site_name': site.name,
+            'site_location': site.location,
+            'sgst_rate': f'{site.default_sgst_rate:.2f}',
+            'cgst_rate': f'{site.default_cgst_rate:.2f}',
+        }
+    return JsonResponse(payload)
+
+
+@billing_login_required
+def quotation_list(request):
+    quotations = SiteQuotation.objects.select_related('work_site', 'converted_bill').prefetch_related('items').all()
+
+    query = request.GET.get('q', '').strip()
+    site_id = request.GET.get('site', '').strip()
+    status_filter = request.GET.get('status', '').strip()
+
+    if query:
+        quotations = quotations.filter(
+            Q(client_name__icontains=query)
+            | Q(site_name__icontains=query)
+            | Q(quotation_number__icontains=query)
+            | Q(subject__icontains=query)
+            | Q(work_site__name__icontains=query)
+        )
+    if site_id:
+        quotations = quotations.filter(work_site_id=site_id)
+    if status_filter in {c[0] for c in SiteQuotation.STATUS_CHOICES}:
+        quotations = quotations.filter(status=status_filter)
+
+    q_list = list(quotations)
+    total_quoted = sum((q.grand_total for q in q_list), Decimal('0.00'))
+    return render(
+        request,
+        'billing/quotation_list.html',
+        {
+            'quotations': q_list,
+            'sites': WorkSite.objects.all(),
+            'selected_site_id': site_id,
+            'status_filter': status_filter,
+            'status_choices': SiteQuotation.STATUS_CHOICES,
+            'total_quoted': total_quoted,
+            'query': query,
+            'rate_items_count': RateListItem.objects.filter(is_active=True).count(),
+        },
+    )
+
+
+@billing_login_required
+def quotation_create(request, site_id=None):
+    profile = CompanyProfile.get_default()
+    site = get_object_or_404(WorkSite, id=site_id) if site_id else None
+    if site is None and request.GET.get('site'):
+        site = WorkSite.objects.filter(id=request.GET.get('site')).first()
+
+    today = timezone.localdate()
+    initial = {
+        'contractor_name': profile.name,
+        'contractor_tagline': profile.tagline,
+        'contractor_address': profile.address,
+        'contractor_phone': profile.phone,
+        'contractor_email': profile.email,
+        'contractor_gstin': profile.gstin or '22FRBPM1596N1ZE',
+        'quotation_date': today,
+        'valid_until': today + timedelta(days=30),
+        'quotation_number': WorkSite.suggest_quotation_number(work_site=site, quotation_date=today),
+        'terms_and_conditions': DEFAULT_QUOTATION_TERMS,
+        'load_rate_list': True,
+    }
+    if site:
+        initial.update({
+            'work_site': site.id,
+            'client_name': site.client_name,
+            'site_name': site.name,
+            'site_location': site.location,
+            'sgst_rate': site.default_sgst_rate,
+            'cgst_rate': site.default_cgst_rate,
+        })
+
+    if request.method == 'POST':
+        form = SiteQuotationForm(request.POST, is_edit=False)
+        if form.is_valid():
+            with transaction.atomic():
+                quotation = form.save(commit=False)
+                if quotation.work_site is None:
+                    quotation.work_site = WorkSite.get_or_create_for_names(
+                        quotation.client_name, quotation.site_name
+                    )
+                    if quotation.site_location and not quotation.work_site.location:
+                        quotation.work_site.location = quotation.site_location
+                        quotation.work_site.save(update_fields=['location'])
+                if not (quotation.quotation_number or '').strip():
+                    quotation.quotation_number = quotation.work_site.suggest_next_quotation_number(
+                        quotation_date=quotation.quotation_date
+                    )
+                quotation.save()
+                added = 0
+                if form.cleaned_data.get('load_rate_list'):
+                    added = _populate_quotation_from_rate_list(quotation)
+            msg = f'Created Site Quotation {quotation.quotation_number}'
+            if added:
+                msg += f' with {added} items from 2026 Reference Rate List.'
+            messages.success(request, msg)
+            return redirect('billing:quotation_detail', quotation_id=quotation.id)
+    else:
+        form = SiteQuotationForm(initial=initial, is_edit=False)
+
+    return render(
+        request,
+        'billing/quotation_form.html',
+        {
+            'form': form,
+            'is_edit': False,
+            'site': site,
+            'rate_items_count': RateListItem.objects.filter(is_active=True).count(),
+        },
+    )
+
+
+@billing_login_required
+def quotation_edit(request, quotation_id):
+    quotation = get_object_or_404(SiteQuotation, id=quotation_id)
+    if request.method == 'POST':
+        form = SiteQuotationForm(request.POST, instance=quotation, is_edit=True)
+        if form.is_valid():
+            edited = form.save(commit=False)
+            if edited.work_site is None:
+                edited.work_site = WorkSite.get_or_create_for_names(edited.client_name, edited.site_name)
+            if not (edited.quotation_number or '').strip():
+                edited.quotation_number = edited.work_site.suggest_next_quotation_number(
+                    quotation_date=edited.quotation_date
+                )
+            edited.save()
+            messages.success(request, 'Quotation header & GST settings updated.')
+            return redirect('billing:quotation_detail', quotation_id=quotation.id)
+    else:
+        form = SiteQuotationForm(instance=quotation, is_edit=True)
+    return render(
+        request,
+        'billing/quotation_form.html',
+        {'form': form, 'quotation': quotation, 'is_edit': True},
+    )
+
+
+@billing_login_required
+@require_POST
+def quotation_delete(request, quotation_id):
+    quotation = get_object_or_404(SiteQuotation, id=quotation_id)
+    site_id = quotation.work_site_id
+    label = str(quotation)
+    quotation.delete()
+    messages.success(request, f'Deleted quotation {label}.')
+    if site_id and request.POST.get('next') == 'site':
+        return redirect('billing:work_site_detail', site_id=site_id)
+    return redirect('billing:quotation_list')
+
+
+@billing_login_required
+@require_POST
+def quotation_duplicate(request, quotation_id):
+    source = get_object_or_404(SiteQuotation, id=quotation_id)
+    today = timezone.localdate()
+    next_qno = (
+        source.work_site.suggest_next_quotation_number(quotation_date=today)
+        if source.work_site is not None
+        else f'{source.quotation_number} (Copy)'
+    )
+    with transaction.atomic():
+        dup = SiteQuotation.objects.create(
+            work_site=source.work_site,
+            contractor_name=source.contractor_name,
+            contractor_tagline=source.contractor_tagline,
+            contractor_address=source.contractor_address,
+            contractor_phone=source.contractor_phone,
+            contractor_email=source.contractor_email,
+            contractor_gstin=source.contractor_gstin,
+            client_name=source.client_name,
+            site_name=source.site_name,
+            site_location=source.site_location,
+            quotation_number=next_qno,
+            quotation_date=today,
+            valid_until=today + timedelta(days=30),
+            subject=source.subject,
+            status=SiteQuotation.STATUS_DRAFT,
+            quotation_mode=source.quotation_mode,
+            sgst_rate=source.sgst_rate,
+            cgst_rate=source.cgst_rate,
+            include_gst_in_total=source.include_gst_in_total,
+            terms_and_conditions=source.terms_and_conditions,
+            notes=source.notes,
+        )
+        for item in source.items.all():
+            QuotationItem.objects.create(
+                quotation=dup,
+                rate_list_item=item.rate_list_item,
+                serial_no=item.serial_no,
+                description=item.description,
+                unit=item.unit,
+                base_rate=item.base_rate,
+                extra_height_slabs=item.extra_height_slabs,
+                rate=item.rate,
+                quantity=item.quantity,
+                remark=item.remark,
+                order=item.order,
+            )
+    messages.success(request, f'Duplicated quotation as "{dup.quotation_number}".')
+    return redirect('billing:quotation_detail', quotation_id=dup.id)
+
+
+@billing_login_required
+def quotation_detail(request, quotation_id):
+    quotation = get_object_or_404(
+        SiteQuotation.objects.select_related('work_site', 'converted_bill').prefetch_related(
+            'items__rate_list_item',
+        ),
+        id=quotation_id,
+    )
+    rate_list_items = list(RateListItem.objects.filter(is_active=True))
+    return render(
+        request,
+        'billing/quotation_detail.html',
+        {
+            'quotation': quotation,
+            'rate_list_items': rate_list_items,
+            'status_choices': SiteQuotation.STATUS_CHOICES,
+            'mode_choices': SiteQuotation.MODE_CHOICES,
+            'height_choices': [
+                (0, '± 3.00 m (Base Rate)'),
+                (1, '± 6.00 m (+10%)'),
+                (2, '± 9.00 m (+20%)'),
+                (3, '± 12.00 m (+30%)'),
+                (4, '± 15.00 m (+40%)'),
+            ],
+        },
+    )
+
+
+@billing_login_required
+def quotation_print(request, quotation_id):
+    quotation = get_object_or_404(
+        SiteQuotation.objects.select_related('work_site').prefetch_related('items'),
+        id=quotation_id,
+    )
+    paper = request.GET.get('paper', 'a4').lower()
+    if paper not in ('a4', 'letter'):
+        paper = 'a4'
+    letterpad = request.GET.get('letterpad', '0') == '1'
+    return render(
+        request,
+        'billing/quotation_print.html',
+        {
+            'quotation': quotation,
+            'paper': paper,
+            'letterpad': letterpad,
+        },
+    )
+
+
+@billing_login_required
+def quotation_export_excel(request, quotation_id):
+    quotation = get_object_or_404(
+        SiteQuotation.objects.prefetch_related('items'),
+        id=quotation_id,
+    )
+    wb = export_quotation_to_workbook(quotation, paper_size=request.GET.get('paper', 'a4'))
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    safe_name = re.sub(
+        r'[^A-Za-z0-9._-]+',
+        '_',
+        f'{quotation.client_name}_{quotation.site_name}_{quotation.quotation_number}',
+    ).strip('_')
+    response = HttpResponse(
+        buf.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    response['Content-Disposition'] = f'attachment; filename="{safe_name}.xlsx"'
+    return response
+
+
+@billing_login_required
+@require_POST
+def quotation_create_bill(request, quotation_id):
+    quotation = get_object_or_404(
+        SiteQuotation.objects.select_related('work_site').prefetch_related('items'),
+        id=quotation_id,
+    )
+    today = timezone.localdate()
+    site = quotation.work_site or WorkSite.get_or_create_for_names(quotation.client_name, quotation.site_name)
+
+    with transaction.atomic():
+        bill = Bill.objects.create(
+            work_site=site,
+            contractor_name=quotation.contractor_name,
+            contractor_tagline=quotation.contractor_tagline,
+            contractor_address=quotation.contractor_address,
+            contractor_phone=quotation.contractor_phone,
+            contractor_email=quotation.contractor_email,
+            contractor_gstin=quotation.contractor_gstin,
+            client_name=quotation.client_name,
+            building_name=quotation.site_name,
+            bill_number=site.suggest_next_bill_number(bill_date=today),
+            bill_date=today,
+            sgst_rate=quotation.sgst_rate,
+            cgst_rate=quotation.cgst_rate,
+            notes=f'Generated from Quotation {quotation.quotation_number}',
+        )
+        for idx, qitem in enumerate(quotation.items.all(), start=1):
+            AbstractItem.objects.create(
+                bill=bill,
+                serial_no=qitem.serial_no or str(idx),
+                description=qitem.description,
+                unit=qitem.unit,
+                source_type=AbstractItem.SOURCE_MANUAL,
+                manual_quantity=qitem.quantity if qitem.quantity is not None else Decimal('0'),
+                rate=qitem.rate,
+                remark=qitem.remark or qitem.height_label,
+                order=idx,
+            )
+        quotation.converted_bill = bill
+        if quotation.status in (SiteQuotation.STATUS_DRAFT, SiteQuotation.STATUS_SENT):
+            quotation.status = SiteQuotation.STATUS_APPROVED
+        quotation.save(update_fields=['converted_bill', 'status', 'updated_at'])
+
+    messages.success(request, f'Created R.A. Bill {bill.bill_number} from Quotation {quotation.quotation_number}.')
+    return redirect('billing:bill_detail', bill_id=bill.id)
+
+
+@billing_login_required
+@require_POST
+def quotation_update_meta(request, quotation_id):
+    quotation = get_object_or_404(SiteQuotation, id=quotation_id)
+    data = _payload(request)
+    if 'status' in data and data['status'] in {c[0] for c in SiteQuotation.STATUS_CHOICES}:
+        quotation.status = data['status']
+    if 'quotation_mode' in data and data['quotation_mode'] in {c[0] for c in SiteQuotation.MODE_CHOICES}:
+        quotation.quotation_mode = data['quotation_mode']
+    if 'include_gst_in_total' in data:
+        val = data['include_gst_in_total']
+        quotation.include_gst_in_total = (
+            val if isinstance(val, bool) else str(val).strip().lower() in ('1', 'true', 'yes', 'on')
+        )
+    quotation.save()
+    if _is_ajax(request):
+        return JsonResponse({'ok': True, 'summary': _quotation_summary_dict(quotation)})
+    return redirect('billing:quotation_detail', quotation_id=quotation.id)
+
+
+@billing_login_required
+@require_POST
+def quotation_apply_height(request, quotation_id):
+    quotation = get_object_or_404(SiteQuotation, id=quotation_id)
+    data = _payload(request)
+    try:
+        slabs = max(0, int(data.get('extra_height_slabs') or 0))
+    except (ValueError, TypeError):
+        slabs = 0
+
+    updated = 0
+    for item in quotation.items.select_related('rate_list_item').all():
+        if item.rate_list_item and not item.rate_list_item.supports_height_escalation:
+            continue
+        item.extra_height_slabs = slabs
+        item.rate = item.calculated_rate
+        item.save(update_fields=['extra_height_slabs', 'rate'])
+        updated += 1
+
+    messages.success(
+        request,
+        f'Updated height level to ± {(slabs + 1) * 3}.00 m (+{slabs * 10}%) on {updated} applicable items.',
+    )
+    return redirect('billing:quotation_detail', quotation_id=quotation.id)
+
+
+@billing_login_required
+@require_POST
+def quotation_item_add(request, quotation_id):
+    quotation = get_object_or_404(SiteQuotation, id=quotation_id)
+    data = _payload(request)
+
+    if data.get('action') == 'add_all_reference':
+        added = _populate_quotation_from_rate_list(quotation, only_missing=True)
+        if added:
+            messages.success(request, f'Added {added} missing items from 2026 Reference Rate List.')
+        else:
+            messages.info(request, 'All active 2026 Reference Rate List items are already in this quotation.')
+        return redirect('billing:quotation_detail', quotation_id=quotation.id)
+
+    rate_item = None
+    if data.get('rate_list_item'):
+        rate_item = RateListItem.objects.filter(id=data.get('rate_list_item')).first()
+
+    next_order = (quotation.items.count() or 0) + 1
+    try:
+        slabs = max(0, int(data.get('extra_height_slabs') or 0))
+    except (ValueError, TypeError):
+        slabs = 0
+
+    if rate_item is not None:
+        desc = (data.get('description') or '').strip() or rate_item.description
+        unit = (data.get('unit') or '').strip() or rate_item.unit
+        base_rate = _dec(data.get('base_rate'), None)
+        if base_rate is None:
+            base_rate = rate_item.rate
+        serial_no = (data.get('serial_no') or '').strip() or str(next_order)
+    else:
+        desc = (data.get('description') or 'Custom Work Item').strip()
+        unit = (data.get('unit') or '').strip()
+        base_rate = _dec(data.get('base_rate'), None)
+        if base_rate is None:
+            base_rate = _dec(data.get('rate'), Decimal('0'))
+        serial_no = (data.get('serial_no') or '').strip() or str(next_order)
+
+    explicit_rate = _dec(data.get('rate'), None)
+    qty = _dec(data.get('quantity'), None)
+
+    item = QuotationItem(
+        quotation=quotation,
+        rate_list_item=rate_item,
+        serial_no=serial_no,
+        description=desc,
+        unit=unit,
+        base_rate=base_rate,
+        extra_height_slabs=slabs,
+        quantity=qty,
+        remark=(data.get('remark') or '').strip(),
+        order=next_order,
+    )
+    item.rate = explicit_rate if explicit_rate is not None else item.calculated_rate
+    item.save()
+
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'item': {
+                'id': item.id,
+                'rate': f'{item.rate:.2f}',
+                'amount': f'{item.amount:.2f}',
+            },
+            'summary': _quotation_summary_dict(quotation),
+        })
+    messages.success(request, f'Added "{item.description}" to quotation.')
+    return redirect('billing:quotation_detail', quotation_id=quotation.id)
+
+
+@billing_login_required
+@require_POST
+def quotation_item_update(request, item_id):
+    item = get_object_or_404(QuotationItem, id=item_id)
+    data = _payload(request)
+
+    prev_base = item.base_rate
+    prev_slabs = item.extra_height_slabs
+    prev_rate = item.rate
+
+    if 'serial_no' in data:
+        item.serial_no = str(data.get('serial_no') or '').strip()
+    if 'description' in data:
+        item.description = str(data.get('description') or '').strip() or item.description
+    if 'unit' in data:
+        item.unit = str(data.get('unit') or '').strip()
+    if 'base_rate' in data:
+        item.base_rate = _dec(data.get('base_rate'), Decimal('0'))
+    if 'extra_height_slabs' in data:
+        try:
+            item.extra_height_slabs = max(0, int(data.get('extra_height_slabs') or 0))
+        except (ValueError, TypeError):
+            pass
+    if 'quantity' in data:
+        item.quantity = _dec(data.get('quantity'), None)
+    if 'remark' in data:
+        item.remark = str(data.get('remark') or '').strip()
+
+    rate_submitted = _dec(data.get('rate'), None) if 'rate' in data else None
+    if rate_submitted is not None and rate_submitted != prev_rate:
+        item.rate = rate_submitted
+    elif item.base_rate != prev_base or item.extra_height_slabs != prev_slabs:
+        item.rate = item.calculated_rate
+
+    item.save()
+
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'item': {
+                'id': item.id,
+                'base_rate': f'{item.base_rate:.2f}',
+                'rate': f'{item.rate:.2f}',
+                'amount': f'{item.amount:.2f}',
+                'height_label': item.height_label,
+            },
+            'summary': _quotation_summary_dict(item.quotation),
+        })
+    return redirect('billing:quotation_detail', quotation_id=item.quotation_id)
+
+
+@billing_login_required
+@require_POST
+def quotation_item_delete(request, item_id):
+    item = get_object_or_404(QuotationItem, id=item_id)
+    quotation = item.quotation
+    item.delete()
+    if _is_ajax(request):
+        return JsonResponse({'ok': True, 'summary': _quotation_summary_dict(quotation)})
+    return redirect('billing:quotation_detail', quotation_id=quotation.id)
 

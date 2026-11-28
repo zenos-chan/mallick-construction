@@ -175,38 +175,68 @@ class WorkSite(models.Model):
         compact = f'{tokens[0][:4]}-' + ''.join(t[0] for t in tokens[1:])
         return compact[:12].strip('-')
 
-    def suggest_next_bill_number(self, bill_date=None) -> str:
-        """Generate dynamic site+year RA bill number like 'RW-02/2026/RA-01'."""
-        target_date = bill_date or timezone.localdate()
+    def _suggest_next_doc_number(self, queryset, doc_field: str, tag: str, doc_date=None) -> str:
+        """Generate dynamic site+year document number like 'RW-02/2026/RA-01' or 'RW-02/2026/QTN-01'."""
+        target_date = doc_date or timezone.localdate()
         year = target_date.year
-        year_bills = self.bills.filter(bill_date__year=year)
 
         max_seq = 0
-        for bno in year_bills.values_list('bill_number', flat=True):
-            if not bno:
+        pattern = re.compile(rf'{re.escape(tag)}[-.\s/]*(\d+)', re.IGNORECASE)
+        for dno in queryset.values_list(doc_field, flat=True):
+            if not dno:
                 continue
-            m = re.search(r'RA[-.\s/]*(\d+)', bno, re.IGNORECASE)
-            if not m:
-                m = re.search(r'(?:No\.?\s*)(\d+)\s*$', bno, re.IGNORECASE)
+            m = pattern.search(dno)
+            if not m and tag == 'RA':
+                m = re.search(r'(?:No\.?\s*)(\d+)\s*$', dno, re.IGNORECASE)
             if m:
                 max_seq = max(max_seq, int(m.group(1)))
 
-        seq = max(year_bills.count() + 1, max_seq + 1)
+        seq = max(queryset.count() + 1, max_seq + 1)
         prefix = self.get_site_prefix()
-        candidate = f'{prefix}/{year}/RA-{seq:02d}'
-        while self.bills.filter(bill_number=candidate).exists():
+        candidate = f'{prefix}/{year}/{tag}-{seq:02d}'
+        while queryset.filter(**{doc_field: candidate}).exists():
             seq += 1
-            candidate = f'{prefix}/{year}/RA-{seq:02d}'
+            candidate = f'{prefix}/{year}/{tag}-{seq:02d}'
         return candidate
+
+    def suggest_next_bill_number(self, bill_date=None) -> str:
+        """Generate dynamic site+year RA bill number like 'RW-02/2026/RA-01'."""
+        target_date = bill_date or timezone.localdate()
+        return self._suggest_next_doc_number(
+            self.bills.filter(bill_date__year=target_date.year),
+            doc_field='bill_number',
+            tag='RA',
+            doc_date=target_date,
+        )
+
+    def suggest_next_quotation_number(self, quotation_date=None) -> str:
+        """Generate dynamic site+year Quotation number like 'RW-02/2026/QTN-01'."""
+        target_date = quotation_date or timezone.localdate()
+        return self._suggest_next_doc_number(
+            self.quotations.filter(quotation_date__year=target_date.year),
+            doc_field='quotation_number',
+            tag='QTN',
+            doc_date=target_date,
+        )
+
+    @classmethod
+    def _suggest_fallback_doc_number(cls, tag: str, site_label: str = '', client_name: str = '', doc_date=None) -> str:
+        year = (doc_date or timezone.localdate()).year
+        tokens = re.findall(r'[A-Za-z0-9]+', (site_label or client_name or 'MC').upper())
+        prefix = '-'.join(tokens)[:12].strip('-') if tokens else 'MC'
+        return f'{prefix}/{year}/{tag}-01'
 
     @classmethod
     def suggest_bill_number(cls, work_site=None, building_name: str = '', client_name: str = '', bill_date=None) -> str:
         if work_site is not None:
             return work_site.suggest_next_bill_number(bill_date=bill_date)
-        year = (bill_date or timezone.localdate()).year
-        tokens = re.findall(r'[A-Za-z0-9]+', (building_name or client_name or 'MC').upper())
-        prefix = '-'.join(tokens)[:12].strip('-') if tokens else 'MC'
-        return f'{prefix}/{year}/RA-01'
+        return cls._suggest_fallback_doc_number('RA', building_name, client_name, bill_date)
+
+    @classmethod
+    def suggest_quotation_number(cls, work_site=None, site_name: str = '', client_name: str = '', quotation_date=None) -> str:
+        if work_site is not None:
+            return work_site.suggest_next_quotation_number(quotation_date=quotation_date)
+        return cls._suggest_fallback_doc_number('QTN', site_name, client_name, quotation_date)
 
     @classmethod
     def get_or_create_for_names(cls, client_name: str, building_name: str) -> 'WorkSite':
@@ -606,3 +636,220 @@ class ClientInquiry(models.Model):
 
     def __str__(self) -> str:
         return f'{self.name} ({self.phone}) — {self.get_status_display()}'
+
+
+DEFAULT_RATE_LIST_2026 = [
+    ('1', 'PCC Work (Including Sand / Aggregate)', 'CUM', Decimal('2800.00'), True),
+    ('2', 'RCC Work (Including Sand / Aggregate)', 'CUM', Decimal('3300.00'), True),
+    ('3', 'Shuttering Work', 'SQM', Decimal('550.00'), True),
+    ('4', 'Stagging Work', 'CUM', Decimal('140.00'), True),
+    ('5', 'Plaster Work', 'SQM', Decimal('200.00'), True),
+    ('6', 'Reinforcement Steel', 'MT', Decimal('9000.00'), True),
+    ('7', 'Insert Plate', 'MT', Decimal('12000.00'), True),
+    ('8', 'Bolt Fixing', 'NOS', Decimal('500.00'), True),
+    ('9', 'Brick Works (Without Bricks & Stagging Work)', 'CUM', Decimal('1600.00'), True),
+    ('10', 'Skilled Labour', 'NOS', Decimal('800.00'), False),
+    ('11', 'Semi Skilled Labour', 'NOS', Decimal('700.00'), False),
+    ('12', 'Unskilled Labour', 'NOS', Decimal('600.00'), False),
+]
+
+DEFAULT_QUOTATION_TERMS = (
+    'Note:- The rates of Excavation, PCC, RCC & Shuttering, Stagging, Brick Works, Plaster, '
+    'Reinforcement, Bolt, Pocket, Insert & Angle Fixing of above is for ± 3.00 mtrs. '
+    'Extra in every ± 3.00 mtrs. 10% will be added to above rates.\n'
+    'GST (SGST + CGST) will be charged extra as applicable.\n'
+    'Quotation validity: 30 days from date of issue.'
+)
+
+
+class RateListItem(models.Model):
+    """Master standard rate item seeded from RATE_LIST_2026.xlsm."""
+
+    serial_no = models.CharField(max_length=20, blank=True, default='')
+    description = models.CharField('Work Description', max_length=250)
+    unit = models.CharField(max_length=50, blank=True, default='')
+    rate = models.DecimalField('Base Rate (₹)', max_digits=14, decimal_places=2, default=Decimal('0'))
+    supports_height_escalation = models.BooleanField(
+        '±3.00m Height Escalation (+10%/slab)',
+        default=True,
+    )
+    is_active = models.BooleanField(default=True)
+    order = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'Rate List Item'
+        verbose_name_plural = 'Rate List Items'
+
+    def __str__(self) -> str:
+        return f'{self.description} ({self.unit} @ ₹{self.rate})'
+
+
+class SiteQuotation(models.Model):
+    """A site-based civil/steel quotation referencing the 2026 Rate List."""
+
+    STATUS_DRAFT = 'DRAFT'
+    STATUS_SENT = 'SENT'
+    STATUS_APPROVED = 'APPROVED'
+    STATUS_DECLINED = 'DECLINED'
+    STATUS_CHOICES = [
+        (STATUS_DRAFT, 'Draft'),
+        (STATUS_SENT, 'Sent to Client'),
+        (STATUS_APPROVED, 'Approved'),
+        (STATUS_DECLINED, 'Declined'),
+    ]
+
+    MODE_BOQ = 'BOQ'
+    MODE_RATE_LIST = 'RATE_LIST'
+    MODE_CHOICES = [
+        (MODE_BOQ, 'Site BOQ Quotation (Qty × Rate + Total)'),
+        (MODE_RATE_LIST, 'Site Rate Card (Rates Only — Reference Style)'),
+    ]
+
+    work_site = models.ForeignKey(
+        WorkSite,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='quotations',
+        verbose_name='Work Site',
+    )
+    contractor_name = models.CharField(max_length=200, default='MALLICK CONSTRUCTION')
+    contractor_tagline = models.CharField(max_length=200, default='Engineer & Contractor')
+    contractor_address = models.CharField(
+        max_length=350,
+        default='MANA CAMP, RAIPUR, CHHATTISGARH',
+    )
+    contractor_phone = models.CharField(max_length=100, default='7797775199, 8085407804')
+    contractor_email = models.CharField(max_length=150, default='parikshitmallickxxx@gmail.com')
+    contractor_gstin = models.CharField(max_length=50, blank=True, default='22FRBPM1596N1ZE')
+
+    client_name = models.CharField('Client / Company Name', max_length=200)
+    site_name = models.CharField('Work Site / Building Name', max_length=200)
+    site_location = models.CharField('Site Location', max_length=300, blank=True, default='')
+    quotation_number = models.CharField('Quotation No.', max_length=100, blank=True, default='')
+    quotation_date = models.DateField(default=timezone.localdate)
+    valid_until = models.DateField(null=True, blank=True)
+    subject = models.CharField(
+        max_length=250,
+        default='Quotation for Civil, RCC & Steel Construction Work',
+    )
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_DRAFT)
+    quotation_mode = models.CharField(
+        'Quotation Format',
+        max_length=20,
+        choices=MODE_CHOICES,
+        default=MODE_BOQ,
+    )
+
+    sgst_rate = models.DecimalField('S GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))
+    cgst_rate = models.DecimalField('C GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))
+    include_gst_in_total = models.BooleanField('Include GST in Grand Total', default=True)
+    terms_and_conditions = models.TextField(blank=True, default=DEFAULT_QUOTATION_TERMS)
+    notes = models.TextField(blank=True, default='')
+
+    converted_bill = models.ForeignKey(
+        Bill,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='source_quotations',
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-quotation_date', '-id']
+
+    def save(self, *args, **kwargs):
+        if not (self.quotation_number or '').strip():
+            self.quotation_number = WorkSite.suggest_quotation_number(
+                work_site=self.work_site,
+                site_name=self.site_name,
+                client_name=self.client_name,
+                quotation_date=self.quotation_date,
+            )
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f'{self.client_name} — {self.site_name} ({self.quotation_number})'
+
+    @property
+    def subtotal_amount(self) -> Decimal:
+        return sum((item.amount for item in self.items.all()), Decimal('0.00'))
+
+    @property
+    def sgst_amount(self) -> Decimal:
+        if not self.include_gst_in_total:
+            return Decimal('0.00')
+        return quantize_2((self.subtotal_amount * self.sgst_rate) / Decimal('100'))
+
+    @property
+    def cgst_amount(self) -> Decimal:
+        if not self.include_gst_in_total:
+            return Decimal('0.00')
+        return quantize_2((self.subtotal_amount * self.cgst_rate) / Decimal('100'))
+
+    @property
+    def grand_total(self) -> Decimal:
+        return self.subtotal_amount + self.sgst_amount + self.cgst_amount
+
+    @property
+    def has_quantities(self) -> bool:
+        return any(item.quantity is not None and item.quantity > 0 for item in self.items.all())
+
+
+class QuotationItem(models.Model):
+    """A single work line item in a SiteQuotation."""
+
+    quotation = models.ForeignKey(SiteQuotation, on_delete=models.CASCADE, related_name='items')
+    rate_list_item = models.ForeignKey(
+        RateListItem,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='quotation_items',
+    )
+    serial_no = models.CharField(max_length=20, blank=True, default='')
+    description = models.CharField('Work Description', max_length=250)
+    unit = models.CharField(max_length=50, blank=True, default='')
+    base_rate = models.DecimalField('Base Rate (±3m)', max_digits=14, decimal_places=2, default=Decimal('0'))
+    extra_height_slabs = models.PositiveIntegerField(
+        'Extra ±3.00m Slabs (+10% each)',
+        default=0,
+    )
+    rate = models.DecimalField('Quoted Rate (₹)', max_digits=14, decimal_places=2, default=Decimal('0'))
+    quantity = models.DecimalField('Est. Quantity', max_digits=14, decimal_places=3, null=True, blank=True)
+    remark = models.CharField(max_length=250, blank=True, default='')
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self) -> str:
+        return f'{self.description} ({self.quotation.quotation_number})'
+
+    @property
+    def height_multiplier(self) -> Decimal:
+        return Decimal('1') + (Decimal('0.10') * Decimal(self.extra_height_slabs or 0))
+
+    @property
+    def calculated_rate(self) -> Decimal:
+        return quantize_2((self.base_rate or Decimal('0')) * self.height_multiplier)
+
+    @property
+    def height_label(self) -> str:
+        slabs = int(self.extra_height_slabs or 0)
+        if slabs <= 0:
+            return '± 3.00 m (Base)'
+        meters = (slabs + 1) * 3
+        pct = slabs * 10
+        return f'± {meters}.00 m (+{pct}%)'
+
+    @property
+    def amount(self) -> Decimal:
+        if self.quantity is None:
+            return Decimal('0.00')
+        return quantize_2(self.quantity * (self.rate or Decimal('0')))

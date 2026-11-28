@@ -1,0 +1,260 @@
+{% extends "billing/base.html" %}
+{% load billing_extras %}
+
+{% block title %}{{ quotation.quotation_number }} • {{ quotation.client_name }} — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="breadcrumb">
+  <a href="{% url 'billing:dashboard' %}">Work Sites</a>
+  <span>/</span>
+  {% if quotation.work_site %}
+    <a href="{% url 'billing:work_site_detail' quotation.work_site.id %}">{{ quotation.work_site.name }}</a>
+    <span>/</span>
+  {% else %}
+    <a href="{% url 'billing:quotation_list' %}">Quotations</a>
+    <span>/</span>
+  {% endif %}
+  <span>{{ quotation.quotation_number }}</span>
+</div>
+
+<div class="card">
+  <div class="card-body" style="padding: 16px 20px;">
+    <div class="flex-row justify-between">
+      <div>
+        <div class="flex-row" style="gap: 8px; margin-bottom: 4px;">
+          <span class="pill">{{ quotation.quotation_number }}</span>
+          <span class="pill pill-link">{{ quotation.quotation_date|date:"d-m-Y" }}</span>
+          {% if quotation.valid_until %}
+            <span class="pill">Valid till {{ quotation.valid_until|date:"d-m-Y" }}</span>
+          {% endif %}
+          <span class="status-badge {% if quotation.status == 'APPROVED' %}COMPLETED{% elif quotation.status == 'SENT' %}ACTIVE{% else %}ON_HOLD{% endif %}">
+            {{ quotation.get_status_display }}
+          </span>
+        </div>
+        <h1 style="margin: 0; font-size: 20px;">
+          {{ quotation.client_name }} — {{ quotation.site_name }}
+        </h1>
+        <div class="text-muted" style="font-size: 12.5px; margin-top: 3px;">
+          <strong>Subject:</strong> {{ quotation.subject }}
+          {% if quotation.site_location %} • <strong>Location:</strong> {{ quotation.site_location }}{% endif %}
+        </div>
+        {% if quotation.converted_bill %}
+          <div style="margin-top: 6px; font-size: 12.5px;">
+            Converted to R.A. Bill:
+            <a href="{% url 'billing:bill_detail' quotation.converted_bill.id %}" class="fw-bold" style="color: var(--primary);">
+              {{ quotation.converted_bill.bill_number }}
+            </a>
+          </div>
+        {% endif %}
+      </div>
+      <div class="flex-row">
+        <a href="{% url 'billing:quotation_edit' quotation.id %}" class="btn btn-sm">Edit Header / Terms</a>
+        <form method="post" action="{% url 'billing:quotation_duplicate' quotation.id %}" style="margin: 0;">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-sm">Duplicate</button>
+        </form>
+        <form method="post" action="{% url 'billing:quotation_create_bill' quotation.id %}" style="margin: 0;" onsubmit="return confirm('Create a new R.A. Bill on {{ quotation.site_name|escapejs }} using these quoted rates?');">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-accent btn-sm">Create R.A. Bill ↗</button>
+        </form>
+        <a href="{% url 'billing:quotation_print' quotation.id %}" class="btn btn-primary btn-sm" target="_blank">Print / PDF</a>
+        <a href="{% url 'billing:quotation_export_excel' quotation.id %}" class="btn btn-success btn-sm">Download .xlsx</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="kpi-grid">
+  <div class="kpi-card primary">
+    <div class="kpi-label">Quoted Work Items</div>
+    <div class="kpi-value">{{ quotation.items.count }}</div>
+    <div class="kpi-sub">Ref: RATE_LIST_2026.xlsm</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Estimated Subtotal</div>
+    <div class="kpi-value" id="qtn-kpi-subtotal">₹ {{ quotation.subtotal_amount|inr }}</div>
+    <div class="kpi-sub">Before GST</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Total GST ({{ quotation.sgst_rate|clean_num }}% + {{ quotation.cgst_rate|clean_num }}%)</div>
+    <div class="kpi-value" id="qtn-kpi-gst">₹ {{ quotation.sgst_amount|add:quotation.cgst_amount|inr }}</div>
+    <div class="kpi-sub">{% if quotation.include_gst_in_total %}Included in Grand Total{% else %}Excluded (Rates + GST extra){% endif %}</div>
+  </div>
+  <div class="kpi-card highlight">
+    <div class="kpi-label">Estimated Grand Total</div>
+    <div class="kpi-value" id="qtn-kpi-grand-total">₹ {{ quotation.grand_total|inr }}</div>
+    <div class="kpi-sub">{{ quotation.get_quotation_mode_display }}</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">SITE QUOTATION SCHEDULE</h2>
+      <span class="text-muted" style="font-size: 12px;">
+        Click any cell to edit inline (auto-saves). Changing <strong>Base Rate</strong> or <strong>Height Level (±3.00m)</strong> automatically applies the +10% per extra ±3.00m rule from RATE_LIST_2026.xlsm.
+      </span>
+    </div>
+    <div class="flex-row" style="gap: 8px;">
+      <form method="post" action="{% url 'billing:quotation_update_meta' quotation.id %}" class="flex-row" style="margin: 0; gap: 6px;">
+        {% csrf_token %}
+        <select name="status" onchange="this.form.submit()" style="padding: 5px 8px; border: 1px solid var(--border); border-radius: 5px; font-size: 12px;">
+          {% for val, label in status_choices %}
+            <option value="{{ val }}" {% if quotation.status == val %}selected{% endif %}>Status: {{ label }}</option>
+          {% endfor %}
+        </select>
+        <select name="quotation_mode" onchange="this.form.submit()" style="padding: 5px 8px; border: 1px solid var(--border); border-radius: 5px; font-size: 12px;">
+          {% for val, label in mode_choices %}
+            <option value="{{ val }}" {% if quotation.quotation_mode == val %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </form>
+      <form method="post" action="{% url 'billing:quotation_apply_height' quotation.id %}" class="flex-row" style="margin: 0; gap: 5px;">
+        {% csrf_token %}
+        <select name="extra_height_slabs" style="padding: 5px 8px; border: 1px solid var(--border); border-radius: 5px; font-size: 12px;">
+          {% for val, label in height_choices %}
+            <option value="{{ val }}">Apply Height: {{ label }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit" class="btn btn-xs">Apply to All</button>
+      </form>
+      <form method="post" action="{% url 'billing:quotation_item_add' quotation.id %}" style="margin: 0;">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="add_all_reference">
+        <button type="submit" class="btn btn-xs btn-primary">+ Load Missing 2026 Items</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th style="width: 60px;">S.No.</th>
+          <th>Work Description</th>
+          <th style="width: 85px;">Unit</th>
+          <th style="width: 120px;">Base Rate (₹)</th>
+          <th style="width: 155px;">Height (±3.00m)</th>
+          <th style="width: 125px;">Quoted Rate (₹)</th>
+          <th style="width: 120px;">Est. Qty</th>
+          <th style="width: 145px;">Amount (₹)</th>
+          <th style="width: 140px;">Remark</th>
+          <th style="width: 50px;">Del</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in quotation.items.all %}
+          <tr class="quotation-row" data-update-url="{% url 'billing:quotation_item_update' item.id %}">
+            <td><input class="cell-input center" data-field="serial_no" value="{{ item.serial_no }}"></td>
+            <td><input class="cell-input" data-field="description" value="{{ item.description }}"></td>
+            <td><input class="cell-input center" data-field="unit" value="{{ item.unit }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="base_rate" value="{{ item.base_rate|clean_num }}"></td>
+            <td>
+              <select class="cell-select" data-field="extra_height_slabs">
+                {% for val, label in height_choices %}
+                  <option value="{{ val }}" {% if item.extra_height_slabs == val %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </td>
+            <td><input class="cell-input num fw-bold" type="number" step="any" data-field="rate" value="{{ item.rate|clean_num }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="quantity" value="{{ item.quantity|clean_num }}" placeholder="Optional"></td>
+            <td class="text-right num fw-bold qtn-amount">₹ {{ item.amount|inr }}</td>
+            <td><input class="cell-input" data-field="remark" value="{{ item.remark }}"></td>
+            <td class="text-center">
+              <form method="post" action="{% url 'billing:quotation_item_delete' item.id %}" style="margin: 0;" onsubmit="return confirm('Remove this quotation item?');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-danger btn-xs">×</button>
+              </form>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="10" class="text-center text-muted" style="padding: 24px;">
+              No items in this quotation yet. Click <strong>+ Load Missing 2026 Items</strong> above or add an item below.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr class="total-row">
+          <td colspan="7" class="text-right">Estimated Subtotal</td>
+          <td class="text-right num" id="qtn-subtotal">₹ {{ quotation.subtotal_amount|inr }}</td>
+          <td colspan="2"></td>
+        </tr>
+        <tr>
+          <td colspan="7" class="text-right">
+            <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer;">
+              <input type="checkbox" id="toggle-include-gst" data-url="{% url 'billing:quotation_update_meta' quotation.id %}" {% if quotation.include_gst_in_total %}checked{% endif %}>
+              Include GST in Estimated Total (S GST {{ quotation.sgst_rate|clean_num }}% + C GST {{ quotation.cgst_rate|clean_num }}%)
+            </label>
+          </td>
+          <td class="text-right num" id="qtn-gst-total">₹ {{ quotation.sgst_amount|add:quotation.cgst_amount|inr }}</td>
+          <td colspan="2" class="text-muted" style="font-size: 11px;">SGST ₹<span id="qtn-sgst">{{ quotation.sgst_amount|inr }}</span> + CGST ₹<span id="qtn-cgst">{{ quotation.cgst_amount|inr }}</span></td>
+        </tr>
+        <tr class="grand-row">
+          <td colspan="7" class="text-right">Estimated Grand Total</td>
+          <td class="text-right num" id="qtn-grand-total">₹ {{ quotation.grand_total|inr }}</td>
+          <td colspan="2"></td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+
+  <form method="post" action="{% url 'billing:quotation_item_add' quotation.id %}" class="inline-add-bar" id="qtn-add-form">
+    {% csrf_token %}
+    <strong>+ Add Work Item:</strong>
+    <select name="rate_list_item" id="ref-rate-picker" style="min-width: 240px;">
+      <option value="">-- Custom Item (or pick from 2026 Rate List) --</option>
+      {% for r in rate_list_items %}
+        <option value="{{ r.id }}" data-desc="{{ r.description }}" data-unit="{{ r.unit }}" data-rate="{{ r.rate|clean_num }}">
+          {{ r.description }} ({{ r.unit }} @ ₹{{ r.rate|inr }})
+        </option>
+      {% endfor %}
+    </select>
+    <input name="description" id="add-qtn-desc" placeholder="Work Description" required style="min-width: 210px; flex: 1;">
+    <input name="unit" id="add-qtn-unit" placeholder="Unit (CUM/SQM/MT/NOS)" style="width: 110px;">
+    <input name="base_rate" id="add-qtn-rate" type="number" step="any" placeholder="Base Rate (₹)" style="width: 115px;" required>
+    <select name="extra_height_slabs" style="width: 145px;">
+      {% for val, label in height_choices %}
+        <option value="{{ val }}">{{ label }}</option>
+      {% endfor %}
+    </select>
+    <input name="quantity" type="number" step="any" placeholder="Est. Qty (opt.)" style="width: 110px;">
+    <input name="remark" placeholder="Remark" style="width: 120px;">
+    <button type="submit" class="btn btn-accent btn-sm">Add Item</button>
+  </form>
+</div>
+
+{% if quotation.terms_and_conditions %}
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">Terms &amp; Conditions (From RATE_LIST_2026.xlsm)</h2>
+    <a href="{% url 'billing:quotation_edit' quotation.id %}" class="btn btn-xs">Edit Terms</a>
+  </div>
+  <div class="card-body">
+    <pre style="margin: 0; font-family: inherit; white-space: pre-wrap; color: var(--text);">{{ quotation.terms_and_conditions }}</pre>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  const picker = document.getElementById('ref-rate-picker');
+  const descEl = document.getElementById('add-qtn-desc');
+  const unitEl = document.getElementById('add-qtn-unit');
+  const rateEl = document.getElementById('add-qtn-rate');
+  if (picker && descEl && unitEl && rateEl) {
+    picker.addEventListener('change', () => {
+      const opt = picker.options[picker.selectedIndex];
+      if (opt && opt.value) {
+        descEl.value = opt.dataset.desc || '';
+        unitEl.value = opt.dataset.unit || '';
+        rateEl.value = opt.dataset.rate || '';
+      }
+    });
+  }
+})();
+</script>
+{% endblock %}

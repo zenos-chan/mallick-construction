@@ -207,10 +207,40 @@
           if (el) el.textContent = formatINR(w);
         });
       }
+
+      // Update Site Quotation row & totals
+      if (tr.classList.contains('quotation-row') && res.item) {
+        const rateInput = tr.querySelector('[data-field="rate"]');
+        if (rateInput && res.item.rate !== undefined) {
+          rateInput.value = parseFloat(res.item.rate);
+        }
+        const amtEl = tr.querySelector('.qtn-amount');
+        if (amtEl) amtEl.textContent = '₹ ' + formatINR(res.item.amount);
+        updateQuotationSummary(res.summary);
+      }
     } catch (err) {
       flashSave('Save failed!');
     }
   });
+
+  function updateQuotationSummary(summary) {
+    if (!summary) return;
+    const gstTotal = (parseFloat(summary.sgst_amount || '0') + parseFloat(summary.cgst_amount || '0')).toFixed(2);
+    const map = {
+      'qtn-kpi-subtotal': '₹ ' + formatINR(summary.subtotal_amount),
+      'qtn-kpi-gst': '₹ ' + formatINR(gstTotal),
+      'qtn-kpi-grand-total': '₹ ' + formatINR(summary.grand_total),
+      'qtn-subtotal': '₹ ' + formatINR(summary.subtotal_amount),
+      'qtn-gst-total': '₹ ' + formatINR(gstTotal),
+      'qtn-sgst': formatINR(summary.sgst_amount),
+      'qtn-cgst': formatINR(summary.cgst_amount),
+      'qtn-grand-total': '₹ ' + formatINR(summary.grand_total),
+    };
+    Object.entries(map).forEach(([id, val]) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val;
+    });
+  }
 
   // Live preview of calc_nos in "Add Steel Row" bars
   document.addEventListener('input', (e) => {
@@ -251,6 +281,20 @@
       updateSummaryKPIs(res.summary);
     } catch (err) {
       tdsToggle.checked = !tdsToggle.checked;
+      flashSave('Save failed!');
+    }
+  });
+
+  document.addEventListener('change', async (e) => {
+    const gstToggle = e.target;
+    if (!gstToggle.matches('#toggle-include-gst')) return;
+    const url = gstToggle.getAttribute('data-url');
+    try {
+      const res = await postJson(url, { include_gst_in_total: gstToggle.checked });
+      flashSave('Saved ✓');
+      updateQuotationSummary(res.summary);
+    } catch (err) {
+      gstToggle.checked = !gstToggle.checked;
       flashSave('Save failed!');
     }
   });

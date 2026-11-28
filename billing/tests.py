@@ -9,7 +9,12 @@ from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
 from django.urls import reverse
 
-from .excel_io import export_bill_to_workbook, import_bill_from_workbook
+from .excel_io import (
+    export_bill_to_workbook,
+    export_quotation_to_workbook,
+    import_bill_from_workbook,
+    sync_rate_list_from_reference,
+)
 from .models import (
     AbstractItem,
     Bill,
@@ -17,7 +22,10 @@ from .models import (
     ClientReview,
     MeasurementRow,
     MeasurementSection,
+    QuotationItem,
+    RateListItem,
     ShowcaseProject,
+    SiteQuotation,
     SteelRow,
     SteelSection,
     WorkSite,
@@ -618,3 +626,139 @@ class PublicClientWebsiteTests(TestCase):
         with patch('django.core.management.call_command') as mock_call:
             _ensure_vercel_migrations()
             mock_call.assert_not_called()
+
+
+class SiteQuotationTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        User = get_user_model()
+        self.user = User.objects.create_user(username='estimator', password='StrongPassword123!')
+        self.client.force_login(self.user)
+
+    def test_rate_list_seeded_and_sync_from_xlsm(self):
+        # Migration seeds all 12 items from RATE_LIST_2026.xlsm
+        self.assertEqual(RateListItem.objects.count(), 12)
+        pcc = RateListItem.objects.get(description__icontains='PCC Work')
+        self.assertEqual(pcc.unit, 'CUM')
+        self.assertEqual(pcc.rate, Decimal('2800.00'))
+
+        ref_xlsm = Path(settings.BASE_DIR) / 'RATE_LIST_2026.xlsm'
+        if ref_xlsm.exists():
+            pcc.rate = Decimal('100.00')
+            pcc.save()
+            synced = sync_rate_list_from_reference(ref_xlsm)
+            self.assertEqual(synced, 12)
+            pcc.refresh_from_db()
+            self.assertEqual(pcc.rate, Decimal('2800.00'))
+            rcc = RateListItem.objects.get(description__icontains='RCC Work')
+            self.assertEqual(rcc.rate, Decimal('3300.00'))
+            unskilled = RateListItem.objects.get(description__icontains='Unskilled Labour')
+            self.assertEqual(unskilled.rate, Decimal('600.00'))
+            self.assertFalse(unskilled.supports_height_escalation)
+
+    def test_site_quotation_workflow_height_escalation_export_and_convert_to_bill(self):
+        import datetime
+
+        site = WorkSite.objects.create(
+            name='Raipur Logistics Hub',
+            site_code='RLH-01',
+            client_name='Bharat Cement',
+            location='Urla, Raipur',
+            default_sgst_rate=Decimal('9.00'),
+            default_cgst_rate=Decimal('9.00'),
+        )
+
+        # Next quotation number API
+        api_resp = self.client.get(reverse('billing:next_quotation_number_api'), {'site': site.id, 'date': '2026-11-28'})
+        self.assertEqual(api_resp.status_code, 200)
+        self.assertEqual(api_resp.json()['quotation_number'], 'RLH-01/2026/QTN-01')
+
+        # Create quotation with pre-loaded 2026 rate list
+        resp = self.client.post(reverse('billing:site_quotation_create', args=[site.id]), {
+            'work_site': site.id,
+            'client_name': site.client_name,
+            'site_name': site.name,
+            'site_location': site.location,
+            'quotation_number': '',
+            'quotation_date': '2026-11-28',
+            'valid_until': '2026-12-28',
+            'subject': 'Quotation for Warehouse RCC & Brick Work',
+            'status': SiteQuotation.STATUS_DRAFT,
+            'quotation_mode': SiteQuotation.MODE_BOQ,
+            'sgst_rate': '9.00',
+            'cgst_rate': '9.00',
+            'include_gst_in_total': 'on',
+            'contractor_name': 'MALLICK CONSTRUCTION',
+            'contractor_tagline': 'Engineer & Contractor',
+            'contractor_address': 'MANA CAMP, RAIPUR, CHHATTISGARH',
+            'contractor_phone': '7797775199, 8085407804',
+            'contractor_email': 'parikshitmallickxxx@gmail.com',
+            'contractor_gstin': '22FRBPM1596N1ZE',
+            'terms_and_conditions': 'Note: ± 3.00 mtrs. Extra in every ± 3.00 mtrs. 10% will be added.',
+            'load_rate_list': 'on',
+        })
+        self.assertEqual(resp.status_code, 302)
+        qtn = SiteQuotation.objects.get(work_site=site)
+        self.assertEqual(qtn.quotation_number, 'RLH-01/2026/QTN-01')
+        self.assertEqual(qtn.items.count(), 12)
+        self.assertEqual(site.suggest_next_quotation_number(datetime.date(2026, 11, 28)), 'RLH-01/2026/QTN-02')
+
+        # Inline AJAX update: set ±6.00m (+10%) and quantity=10 on PCC Work (base rate 2800 -> 3080, amt 30800)
+        pcc_item = qtn.items.get(description__icontains='PCC Work')
+        upd = self.client.post(
+            reverse('billing:quotation_item_update', args=[pcc_item.id]),
+            data=json.dumps({
+                'base_rate': '2800',
+                'extra_height_slabs': '1',
+                'rate': '2800',
+                'quantity': '10',
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(upd.status_code, 200)
+        payload = upd.json()
+        self.assertEqual(payload['item']['rate'], '3080.00')
+        self.assertEqual(payload['item']['amount'], '30800.00')
+        self.assertEqual(payload['summary']['subtotal_amount'], '30800.00')
+        self.assertEqual(payload['summary']['grand_total'], '36344.00')
+
+        # Bulk apply height (±9.00m => +20%) skips labour items
+        self.client.post(reverse('billing:quotation_apply_height', args=[qtn.id]), {'extra_height_slabs': '2'})
+        pcc_item.refresh_from_db()
+        labour_item = qtn.items.get(description__icontains='Unskilled Labour')
+        self.assertEqual(pcc_item.rate, Decimal('3360.00'))
+        self.assertEqual(labour_item.extra_height_slabs, 0)
+        self.assertEqual(labour_item.rate, Decimal('600.00'))
+
+        # Print & Excel export views
+        self.assertEqual(self.client.get(reverse('billing:quotation_detail', args=[qtn.id])).status_code, 200)
+        print_resp = self.client.get(reverse('billing:quotation_print', args=[qtn.id]) + '?paper=a4&letterpad=0')
+        self.assertEqual(print_resp.status_code, 200)
+        self.assertContains(print_resp, 'RLH-01/2026/QTN-01')
+        self.assertContains(print_resp, '22FRBPM1596N1ZE')
+
+        xlsx_resp = self.client.get(reverse('billing:quotation_export_excel', args=[qtn.id]))
+        self.assertEqual(xlsx_resp.status_code, 200)
+        wb = export_quotation_to_workbook(qtn)
+        ws = wb['QUOTATION']
+        self.assertEqual(ws['G10'].value, '=E10*F10')
+
+        # Convert Quotation -> R.A. Bill
+        conv_resp = self.client.post(reverse('billing:quotation_create_bill', args=[qtn.id]))
+        self.assertEqual(conv_resp.status_code, 302)
+        qtn.refresh_from_db()
+        self.assertIsNotNone(qtn.converted_bill)
+        self.assertEqual(qtn.status, SiteQuotation.STATUS_APPROVED)
+        self.assertEqual(qtn.converted_bill.abstract_items.count(), 12)
+        self.assertEqual(qtn.converted_bill.work_site_id, site.id)
+
+        # Duplicate quotation
+        dup_resp = self.client.post(reverse('billing:quotation_duplicate', args=[qtn.id]))
+        self.assertEqual(dup_resp.status_code, 302)
+        self.assertEqual(site.quotations.count(), 2)
+
+        # Authentication check on quotation & rate list endpoints
+        self.client.logout()
+        self.assertEqual(self.client.get(reverse('billing:quotation_list')).status_code, 302)
+        self.assertEqual(self.client.get(reverse('billing:rate_list_manager')).status_code, 302)

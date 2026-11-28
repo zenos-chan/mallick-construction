@@ -8,7 +8,10 @@ from .models import (
     CompanyProfile,
     MeasurementRow,
     MeasurementSection,
+    QuotationItem,
+    RateListItem,
     ShowcaseProject,
+    SiteQuotation,
     SteelRow,
     SteelSection,
     WorkSite,
@@ -93,3 +96,22 @@ class ClientReviewAdmin(admin.ModelAdmin):
 class ClientInquiryAdmin(admin.ModelAdmin):
     list_display = ('name', 'company_name', 'phone', 'project_type', 'status', 'created_at')
     list_filter = ('status',)
+
+
+@admin.register(RateListItem)
+class RateListItemAdmin(admin.ModelAdmin):
+    list_display = ('serial_no', 'description', 'unit', 'rate', 'supports_height_escalation', 'is_active', 'order')
+    list_filter = ('is_active', 'supports_height_escalation')
+
+
+class QuotationItemInline(admin.TabularInline):
+    model = QuotationItem
+    extra = 0
+
+
+@admin.register(SiteQuotation)
+class SiteQuotationAdmin(admin.ModelAdmin):
+    list_display = ('quotation_number', 'work_site', 'client_name', 'site_name', 'status', 'quotation_date')
+    list_filter = ('status', 'quotation_mode', 'work_site')
+    search_fields = ('quotation_number', 'client_name', 'site_name')
+    inlines = [QuotationItemInline]

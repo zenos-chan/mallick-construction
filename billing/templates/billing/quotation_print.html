@@ -1,0 +1,214 @@
+{% load billing_extras %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Quotation — {{ quotation.quotation_number }} • {{ quotation.client_name }}</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    body {
+      color: #0f172a;
+      margin: 0;
+      padding: 16px;
+      background: #e2e8f0;
+      font-size: 13px;
+      line-height: 1.4;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .toolbar {
+      max-width: 960px;
+      margin: 0 auto 16px;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .toolbar a, .toolbar button {
+      padding: 6px 11px;
+      border-radius: 5px;
+      border: 1px solid #475569;
+      background: #1e293b;
+      color: #fff;
+      cursor: pointer;
+      text-decoration: none;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .toolbar a.active-opt { background: #1d4ed8; border-color: #3b82f6; }
+    .toolbar button.print-btn { background: #d97706; border-color: #d97706; }
+    .page-sheet {
+      max-width: {% if paper == 'letter' %}8.5in{% else %}210mm{% endif %};
+      margin: 0 auto 24px;
+      background: #fff;
+      padding: {% if letterpad %}30mm 12mm 12mm 12mm{% else %}14mm 12mm{% endif %};
+      box-shadow: 0 2px 10px rgba(0,0,0,0.12);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { border: 1px solid #334155; padding: 6px 8px; }
+    .hdr-title { font-size: 19px; font-weight: 800; text-align: center; letter-spacing: 0.4px; }
+    .hdr-sub { font-size: 11.5px; text-align: center; color: #334155; }
+    .hdr-sheet { font-size: 13.5px; font-weight: 700; text-align: center; background: #f1f5f9; letter-spacing: 0.3px; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .center { text-align: center; }
+    .bold { font-weight: 700; }
+    .total-bg { background: #f8fafc; font-weight: 700; }
+    .grand-bg { background: #e2e8f0; font-weight: 800; }
+    .terms-box {
+      margin-top: 14px;
+      border: 1px solid #334155;
+      padding: 10px 12px;
+      background: #f8fafc;
+      font-size: 11.5px;
+      white-space: pre-wrap;
+    }
+    .sign-block {
+      margin-top: 34px;
+      display: flex;
+      justify-content: flex-end;
+      text-align: center;
+    }
+    @page {
+      size: {% if paper == 'letter' %}letter{% else %}A4{% endif %} portrait;
+      margin: {% if letterpad %}30mm 10mm 10mm 10mm{% else %}10mm{% endif %};
+    }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .toolbar { display: none; }
+      .page-sheet { box-shadow: none; max-width: 100%; width: 100%; margin: 0; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div style="display:flex; gap: 6px; align-items:center; flex-wrap: wrap;">
+      <a href="{% url 'billing:quotation_detail' quotation.id %}">← Back to Editor</a>
+      <span style="font-size: 12px; color: #cbd5e1;">{{ quotation.quotation_number }}</span>
+    </div>
+    <div style="display:flex; gap: 6px; align-items:center; flex-wrap: wrap;">
+      <span style="font-size: 12px; color: #cbd5e1;">Paper:</span>
+      <a href="?paper=a4&letterpad={% if letterpad %}1{% else %}0{% endif %}" class="{% if paper == 'a4' %}active-opt{% endif %}">A4</a>
+      <a href="?paper=letter&letterpad={% if letterpad %}1{% else %}0{% endif %}" class="{% if paper == 'letter' %}active-opt{% endif %}">Letterpad (Letter)</a>
+      <a href="?paper={{ paper }}&letterpad={% if letterpad %}0{% else %}1{% endif %}" class="{% if letterpad %}active-opt{% endif %}">
+        Pre-printed Pad: {% if letterpad %}ON{% else %}OFF{% endif %}
+      </a>
+      <a href="{% url 'billing:quotation_export_excel' quotation.id %}?paper={{ paper }}">Download .xlsx</a>
+      <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
+    </div>
+  </div>
+
+  <section class="page-sheet">
+    <table>
+      {% if not letterpad %}
+      <tr><td colspan="{% if quotation.quotation_mode == 'BOQ' %}8{% else %}6{% endif %}" class="hdr-title">{{ quotation.contractor_name|upper }}</td></tr>
+      <tr><td colspan="{% if quotation.quotation_mode == 'BOQ' %}8{% else %}6{% endif %}" class="hdr-sub">{{ quotation.contractor_address }}</td></tr>
+      <tr>
+        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}4{% else %}3{% endif %}" class="center bold">
+          MOB:- {{ quotation.contractor_phone }}{% if quotation.contractor_gstin %} • GST NO:- {{ quotation.contractor_gstin }}{% endif %}
+        </td>
+        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}4{% else %}3{% endif %}" class="center bold">
+          EMAIL:- {{ quotation.contractor_email }}
+        </td>
+      </tr>
+      {% endif %}
+      <tr>
+        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}8{% else %}6{% endif %}" class="hdr-sheet">
+          {% if quotation.quotation_mode == 'BOQ' %}SITE QUOTATION{% else %}SITE RATE QUOTATION{% endif %}
+        </td>
+      </tr>
+      <tr>
+        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}5{% else %}4{% endif %}" class="bold">Client: {{ quotation.client_name }}</td>
+        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}3{% else %}2{% endif %}" class="bold">Quotation No.: {{ quotation.quotation_number }}</td>
+      </tr>
+      <tr>
+        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}5{% else %}4{% endif %}" class="bold">
+          Work Site: {{ quotation.site_name }}{% if quotation.site_location %} ({{ quotation.site_location }}){% endif %}
+        </td>
+        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}3{% else %}2{% endif %}" class="bold">
+          Date: {{ quotation.quotation_date|date:"d-m-Y" }}{% if quotation.valid_until %} • Valid Till: {{ quotation.valid_until|date:"d-m-Y" }}{% endif %}
+        </td>
+      </tr>
+      <tr>
+        <td colspan="{% if quotation.quotation_mode == 'BOQ' %}8{% else %}6{% endif %}"><strong>Subject:</strong> {{ quotation.subject }}</td>
+      </tr>
+
+      <tr class="total-bg">
+        <th style="width: 48px;">S.No.</th>
+        <th>Work Description</th>
+        <th style="width: 65px;">Unit</th>
+        <th style="width: 110px;">Height Level</th>
+        {% if quotation.quotation_mode == 'BOQ' %}
+          <th style="width: 90px;">Est. Qty</th>
+          <th style="width: 105px;">Rate (₹)</th>
+          <th style="width: 125px;">Amount (₹)</th>
+        {% else %}
+          <th style="width: 125px;">Rate (₹)</th>
+        {% endif %}
+        <th style="width: 105px;">Remark</th>
+      </tr>
+
+      {% for item in quotation.items.all %}
+      <tr>
+        <td class="center">{{ item.serial_no|default:forloop.counter }}</td>
+        <td>{{ item.description }}</td>
+        <td class="center">{{ item.unit }}</td>
+        <td class="center" style="font-size: 11px;">{{ item.height_label }}</td>
+        {% if quotation.quotation_mode == 'BOQ' %}
+          <td class="num">{% if item.quantity is not None %}{{ item.quantity|inr }}{% else %}-{% endif %}</td>
+          <td class="num">₹ {{ item.rate|inr }}</td>
+          <td class="num">₹ {{ item.amount|inr }}</td>
+        {% else %}
+          <td class="num bold">₹ {{ item.rate|inr }}</td>
+        {% endif %}
+        <td>{{ item.remark }}</td>
+      </tr>
+      {% endfor %}
+
+      {% if quotation.quotation_mode == 'BOQ' %}
+      <tr class="total-bg">
+        <td colspan="6" class="num">Estimated Subtotal</td>
+        <td class="num">₹ {{ quotation.subtotal_amount|inr }}</td>
+        <td></td>
+      </tr>
+      {% if quotation.include_gst_in_total %}
+      <tr>
+        <td colspan="6" class="num">S GST ({{ quotation.sgst_rate|clean_num }}%)</td>
+        <td class="num">₹ {{ quotation.sgst_amount|inr }}</td>
+        <td></td>
+      </tr>
+      <tr>
+        <td colspan="6" class="num">C GST ({{ quotation.cgst_rate|clean_num }}%)</td>
+        <td class="num">₹ {{ quotation.cgst_amount|inr }}</td>
+        <td></td>
+      </tr>
+      <tr class="grand-bg">
+        <td colspan="6" class="num">Estimated Grand Total (Incl. GST)</td>
+        <td class="num">₹ {{ quotation.grand_total|inr }}</td>
+        <td></td>
+      </tr>
+      {% endif %}
+      {% endif %}
+    </table>
+
+    {% if quotation.terms_and_conditions %}
+    <div class="terms-box"><strong>Terms &amp; Conditions:</strong>
+{{ quotation.terms_and_conditions }}</div>
+    {% endif %}
+
+    <div class="sign-block">
+      <div>
+        <div class="bold" style="margin-bottom: 28px;">AUTHORIZED SIGNATORY</div>
+        <div class="bold">{{ quotation.contractor_name|upper }}</div>
+      </div>
+    </div>
+  </section>
+</body>
+</html>

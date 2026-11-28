@@ -30,6 +30,7 @@
           {% csrf_token %}
           <button type="submit" class="btn btn-danger btn-sm">Delete Site</button>
         </form>
+        <a href="{% url 'billing:site_quotation_create' site.id %}" class="btn btn-primary btn-sm">+ Quote {{ suggested_quotation_no }}</a>
         <a href="{% url 'billing:site_bill_create' site.id %}" class="btn btn-accent">+ Add {{ suggested_bill_no }}</a>
       </div>
     </div>
@@ -118,6 +119,81 @@
           <tr>
             <td colspan="8" class="text-center text-muted" style="padding: 28px;">
               No R.A. bills for this site yet. Click <strong>+ Add {{ suggested_bill_no }}</strong> above to create the first bill.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">Site Quotations for {{ site.name }} ({{ quotations|length }})</h2>
+      <span class="text-muted" style="font-size: 12px;">Prepared using 2026 Reference Rate List (RATE_LIST_2026.xlsm)</span>
+    </div>
+    <a href="{% url 'billing:site_quotation_create' site.id %}" class="btn btn-primary btn-xs">+ New Site Quotation</a>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th>Quotation No.</th>
+          <th>Date</th>
+          <th>Subject</th>
+          <th>Format</th>
+          <th>Status</th>
+          <th>Est. Total (₹)</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for q in quotations %}
+          <tr>
+            <td class="fw-bold">
+              <a href="{% url 'billing:quotation_detail' q.id %}" style="color: var(--primary); text-decoration: none;">
+                {{ q.quotation_number }}
+              </a>
+            </td>
+            <td class="text-center">{{ q.quotation_date|date:"d-m-Y" }}</td>
+            <td>{{ q.subject }}</td>
+            <td class="text-center">
+              <span class="pill">{% if q.quotation_mode == 'BOQ' %}BOQ Estimate{% else %}Rate Card{% endif %}</span>
+            </td>
+            <td class="text-center">
+              <span class="status-badge {% if q.status == 'APPROVED' %}COMPLETED{% elif q.status == 'SENT' %}ACTIVE{% else %}ON_HOLD{% endif %}">
+                {{ q.get_status_display }}
+              </span>
+            </td>
+            <td class="text-right num fw-bold">
+              {% if q.quotation_mode == 'BOQ' and q.has_quantities %}
+                ₹ {{ q.grand_total|inr }}
+              {% else %}
+                <span class="text-muted">Rate Schedule</span>
+              {% endif %}
+            </td>
+            <td>
+              <div class="flex-row" style="gap: 5px; justify-content: center;">
+                <a href="{% url 'billing:quotation_detail' q.id %}" class="btn btn-primary btn-xs">Open</a>
+                <a href="{% url 'billing:quotation_print' q.id %}" class="btn btn-xs" target="_blank">Print</a>
+                <a href="{% url 'billing:quotation_export_excel' q.id %}" class="btn btn-success btn-xs">.xlsx</a>
+                <form method="post" action="{% url 'billing:quotation_create_bill' q.id %}" style="margin: 0;">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-accent btn-xs">To RA Bill</button>
+                </form>
+                <form method="post" action="{% url 'billing:quotation_delete' q.id %}" style="margin: 0;" onsubmit="return confirm('Delete {{ q.quotation_number|escapejs }}?');">
+                  {% csrf_token %}
+                  <input type="hidden" name="next" value="site">
+                  <button type="submit" class="btn btn-danger btn-xs">Del</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="7" class="text-center text-muted" style="padding: 24px;">
+              No quotations for this site yet. Click <strong>+ New Site Quotation</strong> above to generate one from the 2026 Rate List.
             </td>
           </tr>
         {% endfor %}

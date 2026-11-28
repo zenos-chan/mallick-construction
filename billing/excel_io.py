@@ -7,12 +7,16 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from .models import (
+    DEFAULT_RATE_LIST_2026,
     STEEL_DIAMETERS,
     STEEL_UNIT_WEIGHTS,
     AbstractItem,
     Bill,
     MeasurementRow,
     MeasurementSection,
+    QuotationItem,
+    RateListItem,
+    SiteQuotation,
     SteelRow,
     SteelSection,
     WorkSite,
@@ -866,3 +870,300 @@ def import_bill_from_workbook(file_obj, work_site: WorkSite | None = None) -> Bi
                 row_order += 1
 
     return bill
+
+
+def parse_rate_list_workbook(file_obj) -> list[dict]:
+    """Parse standard rate rows from RATE_LIST_2026.xlsm or compatible Excel rate sheet."""
+    wb = openpyxl.load_workbook(file_obj, data_only=True)
+    ws = wb['RATE LIST'] if 'RATE LIST' in wb.sheetnames else wb.active
+
+    header_row = 7
+    desc_col, unit_col, rate_col, sno_col = 2, 3, 4, 1
+    for r in range(1, min(ws.max_row + 1, 20)):
+        row_texts = {c: str(ws.cell(r, c).value or '').strip().lower() for c in range(1, min(ws.max_column + 1, 10))}
+        if any('description' in v for v in row_texts.values()) and any('rate' in v for v in row_texts.values()):
+            header_row = r
+            for c, txt in row_texts.items():
+                if 's.no' in txt or 'sno' in txt or 'sl' in txt:
+                    sno_col = c
+                elif 'description' in txt:
+                    desc_col = c
+                elif 'unit' in txt:
+                    unit_col = c
+                elif 'rate' in txt:
+                    rate_col = c
+            break
+
+    parsed = []
+    seq = 1
+    for r in range(header_row + 1, ws.max_row + 1):
+        desc = str(ws.cell(r, desc_col).value or '').strip()
+        if not desc:
+            continue
+        lower_desc = desc.lower()
+        if lower_desc.startswith('note:') or lower_desc.startswith('note-') or 'authorized signatory' in lower_desc:
+            break
+        rate_val = _to_decimal(ws.cell(r, rate_col).value)
+        if rate_val is None:
+            continue
+        sno_raw = str(ws.cell(r, sno_col).value or '').strip() or str(seq)
+        unit = str(ws.cell(r, unit_col).value or '').strip()
+        supports_height = 'labour' not in lower_desc
+        parsed.append({
+            'serial_no': sno_raw,
+            'description': desc,
+            'unit': unit,
+            'rate': rate_val.quantize(Decimal('0.01')),
+            'supports_height_escalation': supports_height,
+        })
+        seq += 1
+
+    return parsed
+
+
+def sync_rate_list_from_reference(ref_path) -> int:
+    """Sync RateListItem master table from RATE_LIST_2026.xlsm (or fallback defaults)."""
+    rows = []
+    if ref_path and ref_path.exists():
+        with ref_path.open('rb') as f:
+            rows = parse_rate_list_workbook(f)
+
+    if not rows:
+        rows = [
+            {
+                'serial_no': sno,
+                'description': desc,
+                'unit': unit,
+                'rate': rate,
+                'supports_height_escalation': supports_height,
+            }
+            for sno, desc, unit, rate, supports_height in DEFAULT_RATE_LIST_2026
+        ]
+
+    count = 0
+    for idx, item_data in enumerate(rows, start=1):
+        obj, _created = RateListItem.objects.update_or_create(
+            description=item_data['description'],
+            defaults={
+                'serial_no': item_data['serial_no'],
+                'unit': item_data['unit'],
+                'rate': item_data['rate'],
+                'supports_height_escalation': item_data['supports_height_escalation'],
+                'is_active': True,
+                'order': idx,
+            },
+        )
+        if obj:
+            count += 1
+    return count
+
+
+def export_quotation_to_workbook(quotation: SiteQuotation, paper_size: str = 'a4') -> openpyxl.Workbook:
+    """Export a SiteQuotation into a formatted Excel workbook modeled on RATE_LIST_2026.xlsm."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = 'QUOTATION'
+    _configure_page_setup(ws, ws.ORIENTATION_PORTRAIT, paper_size=paper_size)
+
+    is_boq = quotation.quotation_mode == SiteQuotation.MODE_BOQ
+
+    if is_boq:
+        col_widths = {'A': 8, 'B': 38, 'C': 10, 'D': 16, 'E': 14, 'F': 15, 'G': 18, 'H': 18}
+        max_col = 8
+        last_let = 'H'
+    else:
+        col_widths = {'A': 8, 'B': 42, 'C': 12, 'D': 18, 'E': 16, 'F': 20}
+        max_col = 6
+        last_let = 'F'
+
+    for col, w in col_widths.items():
+        ws.column_dimensions[col].width = w
+
+    ws.merge_cells(f'A1:{last_let}1')
+    ws['A1'] = quotation.contractor_name.upper()
+    ws['A1'].font = _font(18, bold=True)
+    ws['A1'].alignment = Alignment(horizontal='center', vertical='center')
+    ws.row_dimensions[1].height = 26
+
+    ws.merge_cells(f'A2:{last_let}2')
+    ws['A2'] = quotation.contractor_address
+    ws['A2'].font = _font(10, bold=True)
+    ws['A2'].alignment = Alignment(horizontal='center', vertical='center')
+
+    half_col = max_col // 2
+    half_let = get_column_letter(half_col)
+    next_let = get_column_letter(half_col + 1)
+
+    ws.merge_cells(f'A3:{half_let}3')
+    ws['A3'] = f'MOB:- {quotation.contractor_phone}'
+    ws['A3'].font = _font(10, bold=True)
+    ws['A3'].alignment = Alignment(horizontal='left', vertical='center')
+
+    ws.merge_cells(f'{next_let}3:{last_let}3')
+    gst_part = f' | GST NO:- {quotation.contractor_gstin}' if quotation.contractor_gstin else ''
+    ws[f'{next_let}3'] = f'EMAIL:- {quotation.contractor_email}{gst_part}'
+    ws[f'{next_let}3'].font = _font(10, bold=True)
+    ws[f'{next_let}3'].alignment = Alignment(horizontal='right', vertical='center')
+
+    ws.merge_cells(f'A4:{last_let}4')
+    ws['A4'] = 'SITE QUOTATION' if is_boq else 'SITE RATE QUOTATION'
+    ws['A4'].font = _font(13, bold=True)
+    ws['A4'].alignment = Alignment(horizontal='center', vertical='center')
+    ws['A4'].fill = HEADER_FILL
+    ws.row_dimensions[4].height = 22
+
+    ws.merge_cells(f'A5:{half_let}5')
+    ws['A5'] = f'Client: {quotation.client_name}'
+    ws['A5'].font = _font(10, bold=True)
+    ws.merge_cells(f'{next_let}5:{last_let}5')
+    ws[f'{next_let}5'] = f'Quotation No.: {quotation.quotation_number}'
+    ws[f'{next_let}5'].font = _font(10, bold=True)
+    ws[f'{next_let}5'].alignment = Alignment(horizontal='right', vertical='center')
+
+    ws.merge_cells(f'A6:{half_let}6')
+    loc = f' ({quotation.site_location})' if quotation.site_location else ''
+    ws['A6'] = f'Work Site: {quotation.site_name}{loc}'
+    ws['A6'].font = _font(10, bold=True)
+    ws.merge_cells(f'{next_let}6:{last_let}6')
+    date_txt = f'Date: {quotation.quotation_date.strftime("%d-%m-%Y")}'
+    if quotation.valid_until:
+        date_txt += f' | Valid Until: {quotation.valid_until.strftime("%d-%m-%Y")}'
+    ws[f'{next_let}6'] = date_txt
+    ws[f'{next_let}6'].font = _font(10, bold=True)
+    ws[f'{next_let}6'].alignment = Alignment(horizontal='right', vertical='center')
+
+    ws.merge_cells(f'A7:{last_let}7')
+    ws['A7'] = f'Subject: {quotation.subject}'
+    ws['A7'].font = _font(10, bold=True)
+
+    _apply_border_range(ws, 1, 1, max_col, 7)
+
+    header_row = 9
+    if is_boq:
+        headers = ['S.No.', 'Work Description', 'Unit', 'Height Level', 'Est. Qty', 'Rate (₹)', 'Amount (₹)', 'Remark']
+    else:
+        headers = ['S.No.', 'Work Description', 'Unit', 'Height Level', 'Rate (₹)', 'Remark']
+
+    ws.row_dimensions[header_row].height = 22
+    for idx, label in enumerate(headers, start=1):
+        cell = ws.cell(header_row, idx, label)
+        cell.font = _font(10, bold=True)
+        cell.alignment = Alignment(horizontal='center', vertical='center')
+        cell.fill = HEADER_FILL
+        cell.border = CELL_BORDER
+
+    items = list(quotation.items.all())
+    r = header_row + 1
+    first_item_row = r
+    for idx, item in enumerate(items, start=1):
+        ws.cell(r, 1, item.serial_no or str(idx)).alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(r, 2, item.description).alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+        ws.cell(r, 3, item.unit).alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(r, 4, item.height_label).alignment = Alignment(horizontal='center', vertical='center')
+
+        if is_boq:
+            qcell = ws.cell(r, 5, float(item.quantity) if item.quantity is not None else 0.0)
+            qcell.number_format = FMT_QTY
+            qcell.alignment = Alignment(horizontal='right', vertical='center')
+
+            rcell = ws.cell(r, 6, float(item.rate))
+            rcell.number_format = FMT_INR
+            rcell.alignment = Alignment(horizontal='right', vertical='center')
+
+            acell = ws.cell(r, 7, f'=E{r}*F{r}')
+            acell.number_format = FMT_INR
+            acell.alignment = Alignment(horizontal='right', vertical='center')
+
+            ws.cell(r, 8, item.remark).alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+        else:
+            rcell = ws.cell(r, 5, float(item.rate))
+            rcell.number_format = FMT_INR
+            rcell.alignment = Alignment(horizontal='right', vertical='center')
+            ws.cell(r, 6, item.remark).alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+
+        for c in range(1, max_col + 1):
+            ws.cell(r, c).font = _font(10)
+            ws.cell(r, c).border = CELL_BORDER
+        r += 1
+
+    last_item_row = r - 1
+
+    if is_boq:
+        # Subtotal, GST, Grand Total
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=6)
+        ws.cell(r, 1, 'Estimated Subtotal').font = _font(10, bold=True)
+        ws.cell(r, 1).alignment = Alignment(horizontal='right', vertical='center')
+        sub_formula = f'=SUM(G{first_item_row}:G{last_item_row})' if items else 0
+        sub_cell = ws.cell(r, 7, sub_formula)
+        sub_cell.font = _font(10, bold=True)
+        sub_cell.number_format = FMT_INR
+        sub_cell.alignment = Alignment(horizontal='right', vertical='center')
+        for c in range(1, max_col + 1):
+            ws.cell(r, c).border = CELL_BORDER
+            ws.cell(r, c).fill = TOTAL_FILL
+        sub_row = r
+        r += 1
+
+        if quotation.include_gst_in_total:
+            sgst_pct = float(quotation.sgst_rate)
+            cgst_pct = float(quotation.cgst_rate)
+
+            ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=6)
+            ws.cell(r, 1, f'S GST ({sgst_pct:g}%)').font = _font(10)
+            ws.cell(r, 1).alignment = Alignment(horizontal='right', vertical='center')
+            s_cell = ws.cell(r, 7, f'=G{sub_row}*{sgst_pct}%')
+            s_cell.font = _font(10)
+            s_cell.number_format = FMT_INR
+            s_cell.alignment = Alignment(horizontal='right', vertical='center')
+            for c in range(1, max_col + 1):
+                ws.cell(r, c).border = CELL_BORDER
+            sgst_row = r
+            r += 1
+
+            ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=6)
+            ws.cell(r, 1, f'C GST ({cgst_pct:g}%)').font = _font(10)
+            ws.cell(r, 1).alignment = Alignment(horizontal='right', vertical='center')
+            c_cell = ws.cell(r, 7, f'=G{sub_row}*{cgst_pct}%')
+            c_cell.font = _font(10)
+            c_cell.number_format = FMT_INR
+            c_cell.alignment = Alignment(horizontal='right', vertical='center')
+            for c in range(1, max_col + 1):
+                ws.cell(r, c).border = CELL_BORDER
+            cgst_row = r
+            r += 1
+
+            ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=6)
+            ws.cell(r, 1, 'Estimated Grand Total (Incl. GST)').font = _font(11, bold=True)
+            ws.cell(r, 1).alignment = Alignment(horizontal='right', vertical='center')
+            g_cell = ws.cell(r, 7, f'=G{sub_row}+G{sgst_row}+G{cgst_row}')
+            g_cell.font = _font(11, bold=True)
+            g_cell.number_format = FMT_INR
+            g_cell.alignment = Alignment(horizontal='right', vertical='center')
+            for c in range(1, max_col + 1):
+                ws.cell(r, c).border = CELL_BORDER
+                ws.cell(r, c).fill = GRAND_FILL
+            r += 1
+
+    # Terms & Conditions
+    if quotation.terms_and_conditions:
+        r += 1
+        ws.merge_cells(f'A{r}:{last_let}{r + 2}')
+        tcell = ws[f'A{r}']
+        tcell.value = quotation.terms_and_conditions
+        tcell.font = _font(10, bold=True)
+        tcell.alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+        r += 4
+
+    # Signatory
+    r += 1
+    ws.merge_cells(f'{next_let}{r}:{last_let}{r}')
+    ws[f'{next_let}{r}'] = 'AUTHORIZED SIGNATORY'
+    ws[f'{next_let}{r}'].font = _font(10, bold=True)
+    ws[f'{next_let}{r}'].alignment = Alignment(horizontal='center', vertical='center')
+    r += 1
+    ws.merge_cells(f'{next_let}{r}:{last_let}{r}')
+    ws[f'{next_let}{r}'] = quotation.contractor_name.upper()
+    ws[f'{next_let}{r}'].font = _font(11, bold=True)
+    ws[f'{next_let}{r}'].alignment = Alignment(horizontal='center', vertical='center')
+
+    return wb
