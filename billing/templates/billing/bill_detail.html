@@ -237,7 +237,7 @@
 <div class="flex-row justify-between" style="margin-bottom: 14px;">
   <div>
     <h2 style="margin: 0; font-size: 17px;">MEASUREMENT OF {{ bill.building_name|upper }}</h2>
-    <span class="text-muted" style="font-size: 12px;">Use <strong>Nos 1 = -1</strong> for deductions (Cutout, Lift Cutout, Less). Blank Breadth/Height is ignored automatically.</span>
+    <span class="text-muted" style="font-size: 12px;">Use <strong>Nos 1 = -1</strong> for deductions (Cutout, Lift Cutout, Less). Blank Length/Breadth/Height is ignored (Nos 1 × Nos 2 used as Quantity).</span>
   </div>
   <form method="post" action="{% url 'billing:measurement_section_add' bill.id %}" class="flex-row" style="margin: 0;">
     {% csrf_token %}

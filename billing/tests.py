@@ -762,3 +762,66 @@ class SiteQuotationTests(TestCase):
         self.client.logout()
         self.assertEqual(self.client.get(reverse('billing:quotation_list')).status_code, 302)
         self.assertEqual(self.client.get(reverse('billing:rate_list_manager')).status_code, 302)
+
+    def test_measurement_nos_quantity_without_dimensions(self):
+        import datetime
+
+        bill = Bill.objects.create(
+            client_name='Test Client',
+            building_name='Block A',
+            bill_number='R.A Bill No.1',
+            bill_date=datetime.date(2026, 11, 28),
+        )
+        sec = MeasurementSection.objects.create(bill=bill, serial_no=1, title='Points', order=1)
+
+        # Model property: no length/breadth/height -> Nos1 * Nos2
+        row_both = MeasurementRow.objects.create(section=sec, particulars='Doors', nos_1=Decimal('4'), nos_2=Decimal('3'))
+        self.assertEqual(row_both.quantity, Decimal('12'))
+
+        # Deduction without dimensions
+        row_ded = MeasurementRow.objects.create(section=sec, particulars='Less Door', nos_1=Decimal('-1'), nos_2=Decimal('2'))
+        self.assertEqual(row_ded.quantity, Decimal('-2'))
+
+        # Only nos_1 set, nos_2 None
+        row_single = MeasurementRow.objects.create(section=sec, particulars='Window', nos_1=Decimal('5'), nos_2=None)
+        self.assertEqual(row_single.quantity, Decimal('5'))
+
+        # All fields None -> 0
+        row_empty = MeasurementRow.objects.create(section=sec, particulars='Empty', nos_1=None, nos_2=None)
+        self.assertEqual(row_empty.quantity, Decimal('0'))
+
+        self.assertEqual(sec.total_quantity, Decimal('15'))
+
+        # AJAX add & update without length/breadth/height
+        add_resp = self.client.post(
+            reverse('billing:measurement_row_add', args=[sec.id]),
+            data=json.dumps({'particulars': 'Fan Points', 'nos_1': '6', 'nos_2': '2'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(add_resp.status_code, 200)
+        self.assertEqual(add_resp.json()['row']['quantity'], '12.00')
+        self.assertEqual(add_resp.json()['section_total'], '27.00')
+
+        added_id = add_resp.json()['row']['id']
+        upd_resp = self.client.post(
+            reverse('billing:measurement_row_update', args=[added_id]),
+            data=json.dumps({'nos_1': '8', 'nos_2': '3', 'length': '', 'breadth': '', 'height': ''}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(upd_resp.status_code, 200)
+        self.assertEqual(upd_resp.json()['row']['quantity'], '24.00')
+        self.assertEqual(upd_resp.json()['section_total'], '39.00')
+
+        # Excel export writes PRODUCT formula for Nos-only row too
+        wb = export_bill_to_workbook(bill)
+        ws_meas = wb['MEASUREMENT']
+        self.assertEqual(ws_meas['H11'].value, '=PRODUCT(C11:G11)')
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        reimported = import_bill_from_workbook(buf)
+        reimported_rows = list(reimported.measurement_sections.first().rows.all())
+        self.assertEqual(reimported_rows[0].quantity, Decimal('12'))

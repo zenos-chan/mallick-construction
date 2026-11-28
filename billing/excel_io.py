@@ -196,8 +196,10 @@ def _populate_measurement_sheet(ws, bill: Bill, paper_size: str = 'a4') -> dict[
                     c7 = ws.cell(r, 7, float(mrow.height))
                     c7.number_format = FMT_DIM
                     c7.alignment = Alignment(horizontal='right')
-                has_dims = any(x is not None for x in (mrow.length, mrow.breadth, mrow.height))
-                qcell = ws.cell(r, 8, f'=PRODUCT(C{r}:G{r})' if has_dims else 0)
+                has_values = any(
+                    x is not None for x in (mrow.nos_1, mrow.nos_2, mrow.length, mrow.breadth, mrow.height)
+                )
+                qcell = ws.cell(r, 8, f'=PRODUCT(C{r}:G{r})' if has_values else 0)
                 qcell.number_format = FMT_MEAS_QTY
                 qcell.alignment = Alignment(horizontal='right')
                 ws.cell(r, 9, mrow.remark)
@@ -780,7 +782,7 @@ def import_bill_from_workbook(file_obj, work_site: WorkSite | None = None) -> Bi
             height = _to_decimal(ws.cell(r, 7).value)
             remark = str(ws.cell(r, 9).value or '').strip()
 
-            if any(x is not None for x in (length, breadth, height)) or part:
+            if any(x is not None for x in (nos_1, nos_2, length, breadth, height)) or part:
                 current_rows.append({
                     'serial_no': str(ws.cell(r, 1).value or '').strip(),
                     'particulars': part,

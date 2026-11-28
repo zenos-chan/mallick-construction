@@ -374,7 +374,7 @@ class MeasurementSection(models.Model):
 
 
 class MeasurementRow(models.Model):
-    """A single measurement entry: Quantity = Nos1 * Nos2 * Length * Breadth * Height."""
+    """A single measurement entry: Quantity = Nos1 * Nos2 * Length * Breadth * Height (or Nos1 * Nos2 when L/B/H are omitted)."""
 
     section = models.ForeignKey(MeasurementSection, on_delete=models.CASCADE, related_name='rows')
     serial_no = models.CharField(max_length=20, blank=True, default='')
@@ -395,11 +395,11 @@ class MeasurementRow(models.Model):
 
     @property
     def quantity(self) -> Decimal:
-        dims = [self.length, self.breadth, self.height]
-        if all(d is None for d in dims):
+        values = (self.nos_1, self.nos_2, self.length, self.breadth, self.height)
+        if all(v is None for v in values):
             return Decimal('0')
         qty = Decimal('1')
-        for val in (self.nos_1, self.nos_2, self.length, self.breadth, self.height):
+        for val in values:
             if val is not None:
                 qty *= val
         return qty
