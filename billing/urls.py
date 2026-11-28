@@ -64,7 +64,9 @@ urlpatterns = [
     path('abstract-items/<int:item_id>/delete/', views.abstract_item_delete, name='abstract_item_delete'),
     # Measurement APIs / Actions
     path('bills/<int:bill_id>/measurement/sections/add/', views.measurement_section_add, name='measurement_section_add'),
+    path('bills/<int:bill_id>/measurement/sections/paste/', views.measurement_section_paste, name='measurement_section_paste'),
     path('measurement-sections/<int:section_id>/update/', views.measurement_section_update, name='measurement_section_update'),
+    path('measurement-sections/<int:section_id>/copy/', views.measurement_section_copy, name='measurement_section_copy'),
     path('measurement-sections/<int:section_id>/delete/', views.measurement_section_delete, name='measurement_section_delete'),
     path('measurement-sections/<int:section_id>/send-to-abstract/', views.measurement_section_send_to_abstract, name='measurement_section_send_to_abstract'),
     path('measurement-sections/<int:section_id>/rows/add/', views.measurement_row_add, name='measurement_row_add'),

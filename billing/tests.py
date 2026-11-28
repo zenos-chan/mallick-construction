@@ -800,8 +800,14 @@ class SiteQuotationTests(TestCase):
             HTTP_X_REQUESTED_WITH='XMLHttpRequest',
         )
         self.assertEqual(add_resp.status_code, 200)
-        self.assertEqual(add_resp.json()['row']['quantity'], '12.00')
-        self.assertEqual(add_resp.json()['section_total'], '27.00')
+        add_data = add_resp.json()
+        self.assertEqual(add_data['row']['quantity'], '12.00')
+        self.assertEqual(add_data['row']['particulars'], 'Fan Points')
+        self.assertEqual(add_data['row']['nos_1'], '6')
+        self.assertEqual(add_data['row']['nos_2'], '2')
+        self.assertTrue(add_data['row']['update_url'].endswith('/update/'))
+        self.assertTrue(add_data['row']['delete_url'].endswith('/delete/'))
+        self.assertEqual(add_data['section_total'], '27.00')
 
         added_id = add_resp.json()['row']['id']
         upd_resp = self.client.post(
@@ -825,3 +831,93 @@ class SiteQuotationTests(TestCase):
         reimported = import_bill_from_workbook(buf)
         reimported_rows = list(reimported.measurement_sections.first().rows.all())
         self.assertEqual(reimported_rows[0].quantity, Decimal('12'))
+
+        # Measurement print preview renders each section's header name
+        MeasurementSection.objects.create(bill=bill, serial_no=2, title='First Floor Slab', order=2)
+        print_resp = self.client.get(reverse('billing:bill_print', args=[bill.id]) + '?sheets=measurement&paper=a4')
+        self.assertEqual(print_resp.status_code, 200)
+        self.assertContains(print_resp, '<td colspan="8">Points</td>', html=True)
+        self.assertContains(print_resp, '<td colspan="8">First Floor Slab</td>', html=True)
+
+    def test_measurement_section_copy_and_paste(self):
+        import datetime
+
+        bill1 = Bill.objects.create(
+            client_name='Client A',
+            building_name='Tower 1',
+            bill_number='R.A Bill No.1',
+            bill_date=datetime.date(2026, 11, 28),
+        )
+        bill2 = Bill.objects.create(
+            client_name='Client B',
+            building_name='Tower 2',
+            bill_number='R.A Bill No.1',
+            bill_date=datetime.date(2026, 11, 28),
+        )
+        sec = MeasurementSection.objects.create(bill=bill1, serial_no=1, title='Ground Slab', order=1)
+        MeasurementRow.objects.create(
+            section=sec,
+            serial_no='1',
+            particulars='Main Slab',
+            nos_1=Decimal('1'),
+            nos_2=Decimal('1'),
+            length=Decimal('20'),
+            breadth=Decimal('10'),
+            remark='Base',
+            order=1,
+        )
+        MeasurementRow.objects.create(
+            section=sec,
+            serial_no='2',
+            particulars='Cutout',
+            nos_1=Decimal('-1'),
+            nos_2=Decimal('1'),
+            length=Decimal('5'),
+            breadth=Decimal('4'),
+            order=2,
+        )
+
+        # Paste before copy shows warning and creates nothing
+        empty_paste = self.client.post(reverse('billing:measurement_section_paste', args=[bill1.id]))
+        self.assertEqual(empty_paste.status_code, 302)
+        self.assertEqual(bill1.measurement_sections.count(), 1)
+
+        # Copy section
+        copy_resp = self.client.post(reverse('billing:measurement_section_copy', args=[sec.id]))
+        self.assertEqual(copy_resp.status_code, 302)
+        self.assertEqual(copy_resp.url, f"{reverse('billing:bill_detail', args=[bill1.id])}?tab=measurement")
+
+        # Paste button appears on Measurement tab
+        tab_resp = self.client.get(reverse('billing:bill_detail', args=[bill1.id]) + '?tab=measurement')
+        self.assertContains(tab_resp, 'Paste Section (Ground Slab)')
+
+        # Paste into same bill -> appends (Copy) and duplicates all rows
+        paste_same = self.client.post(reverse('billing:measurement_section_paste', args=[bill1.id]))
+        self.assertEqual(paste_same.status_code, 302)
+        self.assertEqual(bill1.measurement_sections.count(), 2)
+        pasted_same = bill1.measurement_sections.order_by('id').last()
+        self.assertEqual(pasted_same.title, 'Ground Slab (Copy)')
+        self.assertEqual(pasted_same.serial_no, 2)
+        self.assertEqual(pasted_same.rows.count(), 2)
+        self.assertEqual(pasted_same.total_quantity, Decimal('180'))
+
+        # Paste into another bill -> keeps original title and duplicates all rows
+        paste_other = self.client.post(reverse('billing:measurement_section_paste', args=[bill2.id]))
+        self.assertEqual(paste_other.status_code, 302)
+        self.assertEqual(bill2.measurement_sections.count(), 1)
+        pasted_other = bill2.measurement_sections.first()
+        self.assertEqual(pasted_other.title, 'Ground Slab')
+        self.assertEqual(pasted_other.total_quantity, Decimal('180'))
+
+    def test_admin_navbar_dropdowns_render(self):
+        resp = self.client.get(reverse('billing:dashboard'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'nav-dropdown-menu')
+        self.assertContains(resp, '<span>Billing</span>', html=True)
+        self.assertContains(resp, '<span>Website</span>', html=True)
+        self.assertContains(resp, '<span>+ New</span>', html=True)
+        self.assertContains(resp, reverse('billing:all_bills'))
+        self.assertContains(resp, reverse('billing:quotation_list'))
+        self.assertContains(resp, reverse('billing:rate_list_manager'))
+        self.assertContains(resp, reverse('billing:public_site_manager'))
+        self.assertContains(resp, reverse('billing:company_settings'))

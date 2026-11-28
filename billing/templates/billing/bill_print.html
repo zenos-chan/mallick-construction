@@ -243,6 +243,10 @@
         <th>Remark</th>
       </tr>
       {% for sec in bill.measurement_sections.all %}
+        <tr class="total-bg">
+          <td class="center">{{ sec.serial_no }}</td>
+          <td colspan="8">{{ sec.title }}</td>
+        </tr>
         {% for row in sec.rows.all %}
         <tr>
           <td class="center">{{ row.serial_no|default:"" }}</td>

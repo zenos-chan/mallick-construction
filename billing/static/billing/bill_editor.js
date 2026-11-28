@@ -1,4 +1,39 @@
 (function () {
+  // Navbar dropdown toggles
+  function closeAllNavDropdowns(except) {
+    document.querySelectorAll('.nav-dropdown.open').forEach((dd) => {
+      if (dd !== except) {
+        dd.classList.remove('open');
+        const btn = dd.querySelector('.nav-dropdown-toggle');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  document.addEventListener('click', (e) => {
+    const toggle = e.target.closest('.nav-dropdown-toggle');
+    if (toggle) {
+      e.preventDefault();
+      const dd = toggle.closest('.nav-dropdown');
+      const willOpen = dd && !dd.classList.contains('open');
+      closeAllNavDropdowns(dd);
+      if (dd) {
+        dd.classList.toggle('open', willOpen);
+        toggle.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      }
+      return;
+    }
+    if (!e.target.closest('.nav-dropdown')) {
+      closeAllNavDropdowns(null);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeAllNavDropdowns(null);
+    }
+  });
+
   function getCsrfToken() {
     const meta = document.querySelector('meta[name="csrf-token"]');
     return meta ? meta.getAttribute('content') : '';
@@ -260,6 +295,180 @@
     } catch (err) {
       tdsToggle.checked = !tdsToggle.checked;
       flashSave('Save failed!');
+    }
+  });
+
+  function updateMeasurementSectionTotals(secCard, res) {
+    updateSummaryKPIs(res.summary);
+    if (secCard && res.section_total !== undefined) {
+      const stEl = secCard.querySelector('.meas-section-total');
+      if (stEl) stEl.textContent = formatINR(res.section_total);
+    }
+  }
+
+  function buildMeasurementRowElement(row) {
+    const tr = document.createElement('tr');
+    const qVal = parseFloat(row.quantity || '0');
+    tr.className = 'measurement-row' + (qVal < 0 ? ' deduction-row' : '');
+    tr.setAttribute('data-update-url', row.update_url);
+
+    const fields = [
+      { field: 'serial_no', cls: 'cell-input center', type: null, val: row.serial_no || '' },
+      { field: 'particulars', cls: 'cell-input', type: null, val: row.particulars || '' },
+      { field: 'nos_1', cls: 'cell-input num', type: 'number', val: row.nos_1 || '' },
+      { field: 'nos_2', cls: 'cell-input num', type: 'number', val: row.nos_2 || '' },
+      { field: 'length', cls: 'cell-input num', type: 'number', val: row.length || '' },
+      { field: 'breadth', cls: 'cell-input num', type: 'number', val: row.breadth || '' },
+      { field: 'height', cls: 'cell-input num', type: 'number', val: row.height || '' },
+    ];
+
+    fields.forEach((f) => {
+      const td = document.createElement('td');
+      const inp = document.createElement('input');
+      inp.className = f.cls;
+      if (f.type) {
+        inp.type = f.type;
+        inp.step = 'any';
+      }
+      inp.setAttribute('data-field', f.field);
+      inp.value = f.val;
+      td.appendChild(inp);
+      tr.appendChild(td);
+    });
+
+    const qtyTd = document.createElement('td');
+    qtyTd.className = 'text-right num fw-bold meas-qty';
+    qtyTd.textContent = formatINR(row.quantity);
+    tr.appendChild(qtyTd);
+
+    const remTd = document.createElement('td');
+    const remInp = document.createElement('input');
+    remInp.className = 'cell-input';
+    remInp.setAttribute('data-field', 'remark');
+    remInp.value = row.remark || '';
+    remTd.appendChild(remInp);
+    tr.appendChild(remTd);
+
+    const delTd = document.createElement('td');
+    delTd.className = 'text-center';
+    const delForm = document.createElement('form');
+    delForm.method = 'post';
+    delForm.action = row.delete_url;
+    delForm.style.margin = '0';
+    delForm.className = 'js-meas-delete-form';
+    const csrfInp = document.createElement('input');
+    csrfInp.type = 'hidden';
+    csrfInp.name = 'csrfmiddlewaretoken';
+    csrfInp.value = getCsrfToken();
+    const delBtn = document.createElement('button');
+    delBtn.type = 'submit';
+    delBtn.className = 'btn btn-danger btn-xs';
+    delBtn.tabIndex = -1;
+    delBtn.textContent = '×';
+    delForm.appendChild(csrfInp);
+    delForm.appendChild(delBtn);
+    delTd.appendChild(delForm);
+    tr.appendChild(delTd);
+
+    return tr;
+  }
+
+  function appendMeasurementRow(secCard, res) {
+    if (!res || !res.row) return null;
+    const tbody = secCard.querySelector('tbody');
+    if (!tbody) return null;
+    const newTr = buildMeasurementRowElement(res.row);
+    tbody.appendChild(newTr);
+    updateMeasurementSectionTotals(secCard, res);
+    return newTr;
+  }
+
+  // AJAX Add / Delete row in Measurement sections (no page reload or scroll jump)
+  document.addEventListener('submit', async (e) => {
+    const form = e.target;
+    if (form.matches('.js-meas-add-form')) {
+      e.preventDefault();
+      const secCard = form.closest('.measurement-section-card');
+      if (!secCard || secCard.dataset.addingRow === '1') return;
+      secCard.dataset.addingRow = '1';
+      const payload = {};
+      form.querySelectorAll('input[name]').forEach((inp) => {
+        if (inp.name !== 'csrfmiddlewaretoken') {
+          payload[inp.name] = inp.value;
+        }
+      });
+      try {
+        const res = await postJson(form.action, payload);
+        const newTr = appendMeasurementRow(secCard, res);
+        flashSave('Row added ✓');
+        form.querySelectorAll('input[name]').forEach((inp) => {
+          if (inp.name === 'csrfmiddlewaretoken') return;
+          if (inp.name === 'nos_1' || inp.name === 'nos_2') {
+            inp.value = '1';
+          } else {
+            inp.value = '';
+          }
+        });
+        if (newTr) newTr.scrollIntoView({ block: 'nearest' });
+      } catch (err) {
+        flashSave('Add failed!');
+      } finally {
+        delete secCard.dataset.addingRow;
+      }
+      return;
+    }
+
+    if (form.matches('.js-meas-delete-form')) {
+      e.preventDefault();
+      const tr = form.closest('tr.measurement-row');
+      const secCard = form.closest('.measurement-section-card');
+      if (!tr || !secCard) return;
+      try {
+        const res = await postJson(form.action, {});
+        tr.remove();
+        updateMeasurementSectionTotals(secCard, res);
+        flashSave('Row deleted ✓');
+      } catch (err) {
+        flashSave('Delete failed!');
+      }
+    }
+  });
+
+  // Press Tab at the end (Remark) of the last row in a Measurement section to auto-add next row
+  document.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    const input = e.target;
+    if (!input.matches('tr.measurement-row [data-field="remark"]')) return;
+    const tr = input.closest('tr.measurement-row');
+    const tbody = tr ? tr.parentElement : null;
+    const secCard = tr ? tr.closest('.measurement-section-card') : null;
+    if (!tr || !tbody || !secCard) return;
+
+    const rows = tbody.querySelectorAll('tr.measurement-row');
+    if (rows.length === 0 || rows[rows.length - 1] !== tr) return;
+
+    const addUrl = secCard.getAttribute('data-add-row-url');
+    if (!addUrl) return;
+
+    e.preventDefault();
+    if (secCard.dataset.addingRow === '1') return;
+    secCard.dataset.addingRow = '1';
+
+    try {
+      const res = await postJson(addUrl, { nos_1: '1', nos_2: '1' });
+      const newTr = appendMeasurementRow(secCard, res);
+      flashSave('Row added ✓');
+      if (newTr) {
+        const firstInput = newTr.querySelector('[data-field="serial_no"]');
+        if (firstInput) {
+          firstInput.focus();
+          firstInput.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    } catch (err) {
+      flashSave('Add failed!');
+    } finally {
+      delete secCard.dataset.addingRow;
     }
   });
 })();

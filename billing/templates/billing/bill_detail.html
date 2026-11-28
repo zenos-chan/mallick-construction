@@ -239,15 +239,25 @@
     <h2 style="margin: 0; font-size: 17px;">MEASUREMENT OF {{ bill.building_name|upper }}</h2>
     <span class="text-muted" style="font-size: 12px;">Use <strong>Nos 1 = -1</strong> for deductions (Cutout, Lift Cutout, Less). Blank Length/Breadth/Height is ignored (Nos 1 × Nos 2 used as Quantity).</span>
   </div>
-  <form method="post" action="{% url 'billing:measurement_section_add' bill.id %}" class="flex-row" style="margin: 0;">
-    {% csrf_token %}
-    <input name="title" placeholder="New Section Title (e.g. Second Floor)" required style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 230px;">
-    <button type="submit" class="btn btn-accent btn-sm">+ Add Section</button>
-  </form>
+  <div class="flex-row" style="gap: 8px; flex-wrap: wrap;">
+    {% if copied_measurement_section %}
+    <form method="post" action="{% url 'billing:measurement_section_paste' bill.id %}" style="margin: 0;">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-success btn-sm" title="Paste &quot;{{ copied_measurement_section.title }}&quot; ({{ copied_measurement_section.rows|length }} rows)">
+        Paste Section ({{ copied_measurement_section.title|truncatechars:22 }})
+      </button>
+    </form>
+    {% endif %}
+    <form method="post" action="{% url 'billing:measurement_section_add' bill.id %}" class="flex-row" style="margin: 0;">
+      {% csrf_token %}
+      <input name="title" placeholder="New Section Title (e.g. Second Floor)" required style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 230px;">
+      <button type="submit" class="btn btn-accent btn-sm">+ Add Section</button>
+    </form>
+  </div>
 </div>
 
 {% for sec in bill.measurement_sections.all %}
-<div class="card measurement-section-card">
+<div class="card measurement-section-card" data-add-row-url="{% url 'billing:measurement_row_add' sec.id %}">
   <div class="card-header">
     <div class="flex-row" style="gap: 10px;">
       <span class="pill">Section {{ sec.serial_no }}</span>
@@ -258,6 +268,10 @@
       </form>
     </div>
     <div class="flex-row" style="gap: 8px;">
+      <form method="post" action="{% url 'billing:measurement_section_copy' sec.id %}" style="margin: 0;">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-xs">Copy Section</button>
+      </form>
       <form method="post" action="{% url 'billing:measurement_section_send_to_abstract' sec.id %}" style="margin: 0;">
         {% csrf_token %}
         <button type="submit" class="btn btn-primary btn-xs">Link / Send to Abstract →</button>
@@ -297,9 +311,9 @@
             <td class="text-right num fw-bold meas-qty">{{ row.quantity|inr }}</td>
             <td><input class="cell-input" data-field="remark" value="{{ row.remark }}"></td>
             <td class="text-center">
-              <form method="post" action="{% url 'billing:measurement_row_delete' row.id %}" style="margin: 0;">
+              <form method="post" action="{% url 'billing:measurement_row_delete' row.id %}" style="margin: 0;" class="js-meas-delete-form">
                 {% csrf_token %}
-                <button type="submit" class="btn btn-danger btn-xs">×</button>
+                <button type="submit" class="btn btn-danger btn-xs" tabindex="-1">×</button>
               </form>
             </td>
           </tr>
@@ -314,7 +328,7 @@
       </tfoot>
     </table>
   </div>
-  <form method="post" action="{% url 'billing:measurement_row_add' sec.id %}" class="inline-add-bar">
+  <form method="post" action="{% url 'billing:measurement_row_add' sec.id %}" class="inline-add-bar js-meas-add-form">
     {% csrf_token %}
     <strong>+ Row:</strong>
     <input name="particulars" placeholder="Particulars (e.g. Cutout / Slab)" style="min-width: 180px; flex: 1;">

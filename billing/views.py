@@ -649,6 +649,7 @@ def bill_detail(request, bill_id):
             'active_tab': active_tab,
             'steel_diameters': STEEL_DIAMETERS,
             'source_choices': AbstractItem.SOURCE_CHOICES,
+            'copied_measurement_section': request.session.get('copied_measurement_section'),
         },
     )
 
@@ -874,6 +875,87 @@ def measurement_section_update(request, section_id):
 
 @billing_login_required
 @require_POST
+def measurement_section_copy(request, section_id):
+    sec = get_object_or_404(MeasurementSection.objects.prefetch_related('rows'), id=section_id)
+    rows_data = [
+        {
+            'serial_no': row.serial_no,
+            'particulars': row.particulars,
+            'nos_1': str(row.nos_1) if row.nos_1 is not None else None,
+            'nos_2': str(row.nos_2) if row.nos_2 is not None else None,
+            'length': str(row.length) if row.length is not None else None,
+            'breadth': str(row.breadth) if row.breadth is not None else None,
+            'height': str(row.height) if row.height is not None else None,
+            'remark': row.remark,
+            'order': row.order,
+        }
+        for row in sec.rows.all()
+    ]
+    request.session['copied_measurement_section'] = {
+        'title': sec.title,
+        'rows': rows_data,
+    }
+    messages.success(
+        request,
+        f'Copied "{sec.title}" ({len(rows_data)} row{"s" if len(rows_data) != 1 else ""}). Click "Paste Section" to insert a copy here or in another bill.',
+    )
+    return redirect(f"{reverse('billing:bill_detail', args=[sec.bill_id])}?tab=measurement")
+
+
+@billing_login_required
+@require_POST
+def measurement_section_paste(request, bill_id):
+    bill = get_object_or_404(Bill, id=bill_id)
+    copied = request.session.get('copied_measurement_section')
+    if not copied:
+        messages.warning(request, 'No measurement section copied yet. Click "Copy Section" on any section first.')
+        return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=measurement")
+
+    base_title = (copied.get('title') or 'Copied Section').strip()
+    existing_titles = set(bill.measurement_sections.values_list('title', flat=True))
+    title = base_title
+    if title in existing_titles:
+        title = f'{base_title} (Copy)'
+        idx = 2
+        while title in existing_titles:
+            title = f'{base_title} (Copy {idx})'
+            idx += 1
+
+    last_sec = bill.measurement_sections.order_by('-order', '-serial_no', '-id').first()
+    next_serial = (last_sec.serial_no + 1) if last_sec else 1
+    next_order = (last_sec.order + 1) if last_sec else 1
+
+    rows_data = copied.get('rows', [])
+    with transaction.atomic():
+        new_sec = MeasurementSection.objects.create(
+            bill=bill,
+            serial_no=next_serial,
+            title=title,
+            order=next_order,
+        )
+        for idx, rdata in enumerate(rows_data, start=1):
+            MeasurementRow.objects.create(
+                section=new_sec,
+                serial_no=rdata.get('serial_no', ''),
+                particulars=rdata.get('particulars', ''),
+                nos_1=_dec(rdata.get('nos_1'), None),
+                nos_2=_dec(rdata.get('nos_2'), None),
+                length=_dec(rdata.get('length'), None),
+                breadth=_dec(rdata.get('breadth'), None),
+                height=_dec(rdata.get('height'), None),
+                remark=rdata.get('remark', ''),
+                order=rdata.get('order') or idx,
+            )
+
+    messages.success(
+        request,
+        f'Pasted "{new_sec.title}" ({len(rows_data)} row{"s" if len(rows_data) != 1 else ""}).',
+    )
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=measurement")
+
+
+@billing_login_required
+@require_POST
 def measurement_section_delete(request, section_id):
     sec = get_object_or_404(MeasurementSection, id=section_id)
     bill_id = sec.bill_id
@@ -927,9 +1009,24 @@ def measurement_row_add(request, section_id):
         order=next_order,
     )
     if _is_ajax(request):
+        from .templatetags.billing_extras import clean_num
+
         return JsonResponse({
             'ok': True,
-            'row': {'id': row.id, 'quantity': f'{row.quantity:.2f}'},
+            'row': {
+                'id': row.id,
+                'serial_no': row.serial_no,
+                'particulars': row.particulars,
+                'nos_1': clean_num(row.nos_1),
+                'nos_2': clean_num(row.nos_2),
+                'length': clean_num(row.length),
+                'breadth': clean_num(row.breadth),
+                'height': clean_num(row.height),
+                'quantity': f'{row.quantity:.2f}',
+                'remark': row.remark,
+                'update_url': reverse('billing:measurement_row_update', args=[row.id]),
+                'delete_url': reverse('billing:measurement_row_delete', args=[row.id]),
+            },
             'section_total': f'{sec.total_quantity:.2f}',
             'summary': _bill_summary_dict(sec.bill),
         })
