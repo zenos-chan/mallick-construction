@@ -81,6 +81,149 @@
     .hdr-title { font-size: 18px; font-weight: 800; text-align: center; letter-spacing: 0.4px; }
     .hdr-sub { font-size: 11.5px; text-align: center; color: #334155; }
     .hdr-sheet { font-size: 13.5px; font-weight: 700; text-align: center; background: #f1f5f9; letter-spacing: 0.3px; }
+    /* GST Billing Header */
+    .gst-header {
+      border: 1.5px solid #0f172a;
+      border-bottom: none;
+      background: #fff;
+    }
+    .gst-top-strip {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 4px 10px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.7px;
+      text-transform: uppercase;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 2.5px solid #d97706;
+    }
+    .gst-company-box {
+      display: flex;
+      justify-content: space-between;
+      align-items: stretch;
+      gap: 14px;
+      padding: 10px 12px;
+      border-bottom: 1px solid #334155;
+    }
+    .gst-company-brand {
+      flex: 1;
+      min-width: 0;
+    }
+    .gst-company-name {
+      font-size: 19px;
+      font-weight: 800;
+      color: #0f172a;
+      letter-spacing: 0.4px;
+      line-height: 1.15;
+    }
+    .gst-company-tagline {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #b45309;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      margin-top: 2px;
+    }
+    .gst-company-address {
+      font-size: 11px;
+      color: #334155;
+      margin-top: 4px;
+      line-height: 1.35;
+    }
+    .gst-company-contact {
+      min-width: 225px;
+      max-width: 280px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 7px 10px;
+      font-size: 11px;
+      color: #1e293b;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 3px;
+    }
+    .gst-sheet-bar {
+      background: #e2e8f0;
+      color: #0f172a;
+      padding: 5px 10px;
+      font-size: 12.5px;
+      font-weight: 800;
+      letter-spacing: 0.45px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid #334155;
+    }
+    .gst-sheet-sub {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #1e293b;
+    }
+    .gst-meta-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      border-bottom: 1px solid #334155;
+    }
+    .gst-meta-col {
+      padding: 7px 10px;
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .gst-meta-col--right {
+      border-left: 1px solid #334155;
+      background: #f8fafc;
+    }
+    .gst-meta-heading {
+      font-size: 9.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #475569;
+      margin-bottom: 3px;
+    }
+    .gst-meta-row {
+      margin-top: 1px;
+    }
+    .gst-lbl {
+      color: #475569;
+      font-weight: 600;
+    }
+    .gst-header--compact .gst-company-box {
+      padding: 6px 10px;
+    }
+    .gst-header--compact .gst-company-name {
+      font-size: 15.5px;
+    }
+    .gst-header--compact .gst-company-contact {
+      padding: 4px 8px;
+      font-size: 10px;
+      min-width: 240px;
+      max-width: 340px;
+    }
+    .gst-header--compact .gst-meta-inline {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 5px 10px;
+      font-size: 11px;
+      background: #f8fafc;
+      border-bottom: 1px solid #334155;
+    }
+    .bill-notes-box {
+      margin-top: 14px;
+      font-size: 11px;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      padding: 7px 10px;
+      border-radius: 4px;
+    }
     .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .neg { color: #be123c; font-weight: 600; }
     .center { text-align: center; }
@@ -139,24 +282,49 @@
   {% if sheets == 'all' or sheets == 'abstract' %}
   <section class="page-sheet sheet-portrait">
     <div class="orient-note">{{ paper|upper }} • Portrait</div>
-    <table>
+    <div class="gst-header">
       {% if not letterpad %}
-      <tr><td colspan="7" class="hdr-title">{{ bill.contractor_name|upper }}</td></tr>
-      <tr><td colspan="7" class="hdr-sub">{{ bill.contractor_address }}</td></tr>
-      <tr>
-        <td colspan="3" class="center bold">Mob.no.- {{ bill.contractor_phone }}</td>
-        <td colspan="4" class="center bold">E Mail :- {{ bill.contractor_email }}</td>
-      </tr>
+      <div class="gst-top-strip">
+        <span>TAX INVOICE</span>
+        <span>{% if bill.contractor_gstin %}GSTIN: {{ bill.contractor_gstin }}{% else %}ORIGINAL FOR RECIPIENT{% endif %}</span>
+      </div>
+      <div class="gst-company-box">
+        <div class="gst-company-brand">
+          <div class="gst-company-name">{{ bill.contractor_name|upper }}</div>
+          {% if bill.contractor_tagline %}
+            <div class="gst-company-tagline">{{ bill.contractor_tagline }}</div>
+          {% endif %}
+          <div class="gst-company-address">{{ bill.contractor_address }}</div>
+        </div>
+        <div class="gst-company-contact">
+          {% if bill.contractor_phone %}<div><span class="gst-lbl">Mob:</span> {{ bill.contractor_phone }}</div>{% endif %}
+          {% if bill.contractor_email %}<div><span class="gst-lbl">Email:</span> {{ bill.contractor_email }}</div>{% endif %}
+          {% if bill.contractor_gstin %}<div><span class="gst-lbl">GSTIN:</span> <strong>{{ bill.contractor_gstin }}</strong></div>{% endif %}
+        </div>
+      </div>
       {% endif %}
-      <tr><td colspan="7" class="hdr-sheet">ABSTRACT SHEET</td></tr>
-      <tr>
-        <td colspan="5" class="bold">Name of the Company:- {{ bill.client_name }}</td>
-        <td colspan="2" class="center bold">Date- {{ bill.bill_date|date:"d-m-Y" }}</td>
-      </tr>
-      <tr>
-        <td colspan="3" class="bold">{{ bill.building_name }}</td>
-        <td colspan="4" class="center bold">{{ bill.bill_number }}</td>
-      </tr>
+      <div class="gst-sheet-bar">
+        <span>ABSTRACT SHEET</span>
+        <span class="gst-sheet-sub">{{ bill.bill_number }}</span>
+      </div>
+      <div class="gst-meta-grid">
+        <div class="gst-meta-col">
+          <div class="gst-meta-heading">Billed To / Project Details</div>
+          <div class="gst-meta-row"><span class="gst-lbl">Company:</span> <strong>{{ bill.client_name }}</strong></div>
+          <div class="gst-meta-row"><span class="gst-lbl">Work / Building:</span> <strong>{{ bill.building_name }}</strong></div>
+          {% if bill.work_site and bill.work_site.location %}
+            <div class="gst-meta-row"><span class="gst-lbl">Site Location:</span> {{ bill.work_site.location }}</div>
+          {% endif %}
+        </div>
+        <div class="gst-meta-col gst-meta-col--right">
+          <div class="gst-meta-heading">Bill &amp; Tax Details</div>
+          <div class="gst-meta-row"><span class="gst-lbl">R.A. Bill No.:</span> <strong>{{ bill.bill_number }}</strong></div>
+          <div class="gst-meta-row"><span class="gst-lbl">Bill Date:</span> <strong>{{ bill.bill_date|date:"d-m-Y" }}</strong></div>
+          <div class="gst-meta-row"><span class="gst-lbl">GST:</span> SGST {{ bill.sgst_rate|clean_num }}% + CGST {{ bill.cgst_rate|clean_num }}%{% if bill.apply_tds %} • TDS 1%{% endif %}</div>
+        </div>
+      </div>
+    </div>
+    <table>
       <tr class="total-bg">
         <th style="width: 55px;">S. No.</th>
         <th>Description</th>
@@ -210,28 +378,54 @@
       </tr>
       {% endif %}
     </table>
+    {% if bill.notes %}
+    <div class="bill-notes-box">
+      <strong>Notes:</strong> {{ bill.notes }}
+    </div>
+    {% endif %}
   </section>
   {% endif %}
 
   {% if sheets == 'all' or sheets == 'measurement' %}
   <section class="page-sheet sheet-portrait {% if sheets == 'all' %}sheet-break{% endif %}">
     <div class="orient-note">{{ paper|upper }} • Portrait</div>
-    <table>
+    <div class="gst-header">
       {% if not letterpad %}
-      <tr><td colspan="9" class="hdr-title">{{ bill.contractor_name|upper }}</td></tr>
-      <tr><td colspan="9" class="hdr-sub">{{ bill.contractor_tagline }}</td></tr>
-      <tr>
-        <td colspan="5" class="bold">Mob:- +91 {{ bill.contractor_phone }}</td>
-        <td colspan="4" class="center bold">E Mail :- {{ bill.contractor_email }}</td>
-      </tr>
-      <tr><td colspan="9" class="hdr-sub">{{ bill.contractor_address }}</td></tr>
+      <div class="gst-top-strip">
+        <span>MEASUREMENT RECORD • R.A. BILL</span>
+        <span>{% if bill.contractor_gstin %}GSTIN: {{ bill.contractor_gstin }}{% else %}{{ bill.bill_number }}{% endif %}</span>
+      </div>
+      <div class="gst-company-box">
+        <div class="gst-company-brand">
+          <div class="gst-company-name">{{ bill.contractor_name|upper }}</div>
+          {% if bill.contractor_tagline %}
+            <div class="gst-company-tagline">{{ bill.contractor_tagline }}</div>
+          {% endif %}
+          <div class="gst-company-address">{{ bill.contractor_address }}</div>
+        </div>
+        <div class="gst-company-contact">
+          {% if bill.contractor_phone %}<div><span class="gst-lbl">Mob:</span> {{ bill.contractor_phone }}</div>{% endif %}
+          {% if bill.contractor_email %}<div><span class="gst-lbl">Email:</span> {{ bill.contractor_email }}</div>{% endif %}
+          {% if bill.contractor_gstin %}<div><span class="gst-lbl">GSTIN:</span> <strong>{{ bill.contractor_gstin }}</strong></div>{% endif %}
+        </div>
+      </div>
       {% endif %}
-      <tr>
-        <td colspan="7" class="bold">Name of the Company :- {{ bill.client_name }}</td>
-        <td colspan="2" class="center bold">Date:- {{ bill.bill_date|date:"d/m/Y" }}</td>
-      </tr>
-      <tr><td colspan="9" class="hdr-sheet">MEASUREMENT OF {{ bill.building_name|upper }}</td></tr>
-      <tr><td colspan="9" class="center bold">{{ bill.bill_number }}</td></tr>
+      <div class="gst-sheet-bar">
+        <span>MEASUREMENT OF {{ bill.building_name|upper }}</span>
+        <span class="gst-sheet-sub">{{ bill.bill_number }}</span>
+      </div>
+      <div class="gst-meta-grid">
+        <div class="gst-meta-col">
+          <div class="gst-meta-row"><span class="gst-lbl">Name of the Company:</span> <strong>{{ bill.client_name }}</strong></div>
+          <div class="gst-meta-row"><span class="gst-lbl">Work / Building:</span> <strong>{{ bill.building_name }}</strong></div>
+        </div>
+        <div class="gst-meta-col gst-meta-col--right">
+          <div class="gst-meta-row"><span class="gst-lbl">Bill No.:</span> <strong>{{ bill.bill_number }}</strong></div>
+          <div class="gst-meta-row"><span class="gst-lbl">Date:</span> <strong>{{ bill.bill_date|date:"d/m/Y" }}</strong></div>
+        </div>
+      </div>
+    </div>
+    <table>
       <tr class="total-bg">
         <th style="width: 48px;">S.No.</th>
         <th>Particulars</th>
@@ -273,8 +467,34 @@
   {% if sheets == 'all' or sheets == 'sariya' %}
   <section class="page-sheet sheet-sariya {% if sheets == 'all' %}sheet-break{% endif %}">
     <div class="orient-note">{{ paper|upper }} • Landscape</div>
+    <div class="gst-header gst-header--compact">
+      {% if not letterpad %}
+      <div class="gst-top-strip">
+        <span>BAR BENDING SCHEDULE (SARIYA) • R.A. BILL</span>
+        <span>{% if bill.contractor_gstin %}GSTIN: {{ bill.contractor_gstin }}{% else %}{{ bill.bill_number }}{% endif %}</span>
+      </div>
+      <div class="gst-company-box">
+        <div class="gst-company-brand">
+          <div class="gst-company-name">{{ bill.contractor_name|upper }}</div>
+          <div class="gst-company-address">{% if bill.contractor_tagline %}{{ bill.contractor_tagline }} • {% endif %}{{ bill.contractor_address }}</div>
+        </div>
+        <div class="gst-company-contact">
+          {% if bill.contractor_phone %}<div><span class="gst-lbl">Mob:</span> {{ bill.contractor_phone }}</div>{% endif %}
+          {% if bill.contractor_email %}<div><span class="gst-lbl">Email:</span> {{ bill.contractor_email }}</div>{% endif %}
+        </div>
+      </div>
+      {% endif %}
+      <div class="gst-sheet-bar">
+        <span>MEASUREMENT OF STEEL WORK (SARIYA) — {{ bill.building_name|upper }}</span>
+        <span class="gst-sheet-sub">{{ bill.bill_number }}</span>
+      </div>
+      <div class="gst-meta-inline">
+        <span><span class="gst-lbl">Company:</span> <strong>{{ bill.client_name }}</strong></span>
+        <span><span class="gst-lbl">Work / Building:</span> <strong>{{ bill.building_name }}</strong></span>
+        <span><span class="gst-lbl">Date:</span> <strong>{{ bill.bill_date|date:"d/m/Y" }}</strong></span>
+      </div>
+    </div>
     <table style="font-size: 10.5px;">
-      <tr><td colspan="16" class="hdr-sheet">MEASUREMENT OF STEEL WORK — {{ bill.building_name|upper }} ({{ bill.bill_number }})</td></tr>
       <tr class="total-bg">
         <th>S.No</th>
         <th>Description</th>

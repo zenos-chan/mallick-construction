@@ -634,7 +634,7 @@ def import_bill_from_workbook(file_obj, work_site: WorkSite | None = None) -> Bi
         file_obj.seek(0)
 
     contractor_name = 'MALLICK CONSTRUCTION'
-    contractor_tagline = 'Engineer & Contractor'
+    contractor_tagline = 'Contractor'
     contractor_address = 'Mana, word no. 15 Block -18, H No. 152, Mana Camp, Raipur Chhattisgarh 492005'
     contractor_phone = '8085407804, 7797775199'
     contractor_email = 'Parikshitmallicxxx@gamil.com'
@@ -746,7 +746,7 @@ def import_bill_from_workbook(file_obj, work_site: WorkSite | None = None) -> Bi
         if ws['A3'].value:
             tag = str(ws['A3'].value).strip()
             if tag:
-                bill.contractor_tagline = 'Engineer & Contractor' if 'constractor' in tag.lower() else tag
+                bill.contractor_tagline = 'Contractor' if 'constractor' in tag.lower() else tag
                 bill.save(update_fields=['contractor_tagline'])
 
         header_row = 10
@@ -1081,3 +1081,90 @@ def export_quotation_to_workbook(quotation: SiteQuotation, paper_size: str = 'a4
     ws[f'D{r}'].alignment = Alignment(horizontal='center', vertical='center')
 
     return wb
+
+
+def export_payments_to_workbook(payments, company, filter_summary: str = '') -> openpyxl.Workbook:
+    """Export filtered IndividualPayment records to a styled Excel workbook."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = 'INDIVIDUAL PAYMENTS'
+    ws.views.sheetView[0].showGridLines = True
+
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+
+    widths = {1: 8, 2: 14, 3: 24, 4: 16, 5: 16, 6: 24, 7: 18, 8: 44}
+    for col_idx, width in widths.items():
+        ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+    ws.merge_cells('A1:H1')
+    ws['A1'] = f'{company.name} — Individual Payments Register'
+    ws['A1'].font = _font(14, bold=True)
+    ws['A1'].alignment = Alignment(horizontal='center', vertical='center')
+    ws.row_dimensions[1].height = 24
+
+    ws.merge_cells('A2:H2')
+    ws['A2'] = filter_summary or 'All Recorded Payments'
+    ws['A2'].font = _font(10)
+    ws['A2'].alignment = Alignment(horizontal='center', vertical='center')
+    ws.row_dimensions[2].height = 18
+
+    header_row = 4
+    headers = ['S.No.', 'Date', 'Person Name', 'Amount (₹)', 'Mode', 'Work Site', 'Ref / UTR No.', 'Reason Given']
+    ws.row_dimensions[header_row].height = 22
+    for idx, label in enumerate(headers, start=1):
+        cell = ws.cell(header_row, idx, label)
+        cell.font = _font(10, bold=True)
+        cell.alignment = Alignment(horizontal='center', vertical='center')
+        cell.fill = HEADER_FILL
+        cell.border = CELL_BORDER
+
+    r = header_row + 1
+    start_r = r
+    for idx, p in enumerate(payments, start=1):
+        ws.cell(r, 1, idx).alignment = Alignment(horizontal='center', vertical='center')
+        dcell = ws.cell(r, 2, p.payment_date)
+        dcell.number_format = 'DD-MM-YYYY'
+        dcell.alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(r, 3, p.person_name).alignment = Alignment(horizontal='left', vertical='center')
+        acell = ws.cell(r, 4, float(p.amount))
+        acell.number_format = FMT_INR
+        acell.alignment = Alignment(horizontal='right', vertical='center')
+        ws.cell(r, 5, p.get_payment_mode_display()).alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(r, 6, p.work_site.name if p.work_site else 'General').alignment = Alignment(
+            horizontal='left', vertical='center'
+        )
+        ws.cell(r, 7, p.reference_no or '—').alignment = Alignment(horizontal='center', vertical='center')
+        ws.cell(r, 8, p.reason).alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+
+        for c in range(1, 9):
+            ws.cell(r, c).font = _font(10)
+            ws.cell(r, c).border = CELL_BORDER
+        r += 1
+
+    if not payments:
+        ws.merge_cells(f'A{r}:H{r}')
+        ws.cell(r, 1, 'No payment records match the selected filters.').alignment = Alignment(
+            horizontal='center', vertical='center'
+        )
+        for c in range(1, 9):
+            ws.cell(r, c).border = CELL_BORDER
+        r += 1
+    else:
+        end_r = r - 1
+        ws.merge_cells(f'A{r}:C{r}')
+        ws.cell(r, 1, f'TOTAL ({len(payments)} entries)').font = _font(10, bold=True)
+        ws.cell(r, 1).alignment = Alignment(horizontal='center', vertical='center')
+        tcell = ws.cell(r, 4, f'=SUM(D{start_r}:D{end_r})')
+        tcell.font = _font(10, bold=True)
+        tcell.number_format = FMT_INR
+        tcell.alignment = Alignment(horizontal='right', vertical='center')
+        for c in range(1, 9):
+            ws.cell(r, c).border = CELL_BORDER
+            ws.cell(r, c).fill = GRAND_FILL
+
+    return wb
+

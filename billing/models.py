@@ -69,7 +69,7 @@ class CompanyProfile(models.Model):
     """Default contractor details printed at the top of every sheet."""
 
     name = models.CharField(max_length=200, default='MALLICK CONSTRUCTION')
-    tagline = models.CharField(max_length=200, default='Engineer & Contractor')
+    tagline = models.CharField(max_length=200, default='Contractor')
     address = models.CharField(
         max_length=350,
         default='Mana, word no. 15 Block -18, H No. 152, Mana Camp, Raipur Chhattisgarh 492005',
@@ -260,7 +260,7 @@ class Bill(models.Model):
         verbose_name='Work Site',
     )
     contractor_name = models.CharField(max_length=200, default='MALLICK CONSTRUCTION')
-    contractor_tagline = models.CharField(max_length=200, default='Engineer & Contractor')
+    contractor_tagline = models.CharField(max_length=200, default='Contractor')
     contractor_address = models.CharField(
         max_length=350,
         default='Mana, word no. 15 Block -18, H No. 152, Mana Camp, Raipur Chhattisgarh 492005',
@@ -716,7 +716,7 @@ class SiteQuotation(models.Model):
         verbose_name='Work Site',
     )
     contractor_name = models.CharField(max_length=200, default='MALLICK CONSTRUCTION')
-    contractor_tagline = models.CharField(max_length=200, default='Engineer & Contractor')
+    contractor_tagline = models.CharField(max_length=200, default='Contractor')
     contractor_address = models.CharField(
         max_length=350,
         default='MANA CAMP, RAIPUR, CHHATTISGARH',
@@ -853,3 +853,46 @@ class QuotationItem(models.Model):
         if self.quantity is None:
             return Decimal('0.00')
         return quantize_2(self.quantity * (self.rate or Decimal('0')))
+
+
+class IndividualPayment(models.Model):
+    """Payment record for money paid to an individual with date, amount, and reason."""
+
+    MODE_CASH = 'CASH'
+    MODE_UPI = 'UPI'
+    MODE_BANK = 'BANK_TRANSFER'
+    MODE_CHEQUE = 'CHEQUE'
+    MODE_OTHER = 'OTHER'
+    MODE_CHOICES = [
+        (MODE_CASH, 'Cash'),
+        (MODE_UPI, 'UPI'),
+        (MODE_BANK, 'Bank Transfer'),
+        (MODE_CHEQUE, 'Cheque'),
+        (MODE_OTHER, 'Other'),
+    ]
+
+    person_name = models.CharField('Person Name', max_length=200, db_index=True)
+    payment_date = models.DateField('Payment Date', default=timezone.localdate, db_index=True)
+    amount = models.DecimalField('Amount (₹)', max_digits=14, decimal_places=2)
+    reason = models.TextField('Reason Given')
+    payment_mode = models.CharField('Payment Mode', max_length=20, choices=MODE_CHOICES, default=MODE_CASH)
+    work_site = models.ForeignKey(
+        WorkSite,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='individual_payments',
+        verbose_name='Work Site (Optional)',
+    )
+    reference_no = models.CharField('Ref / UTR / Receipt No.', max_length=100, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-payment_date', '-id']
+        verbose_name = 'Individual Payment'
+        verbose_name_plural = 'Individual Payments'
+
+    def __str__(self) -> str:
+        return f'{self.person_name} — ₹{self.amount} on {self.payment_date}'
+

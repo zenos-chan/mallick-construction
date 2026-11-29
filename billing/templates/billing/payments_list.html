@@ -1,0 +1,239 @@
+{% extends "billing/base.html" %}
+{% load billing_extras %}
+
+{% block title %}Individual Payments — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="flex-row justify-between" style="margin-bottom: 16px;">
+  <div>
+    <h1 style="margin: 0; font-size: 21px;">Individual Payments Register</h1>
+    <p class="text-muted" style="margin: 3px 0 0;">
+      Record payments made to workers, staff, and individuals with date, amount, and reason given
+    </p>
+  </div>
+  <div class="flex-row no-print">
+    <button type="button" class="btn" onclick="window.print()">Print</button>
+    <a href="{% url 'billing:individual_payments_export_excel' %}{% if request.GET %}?{{ request.GET.urlencode }}{% endif %}" class="btn btn-success">Export .xlsx</a>
+    <a href="#add-payment" class="btn btn-accent">+ Record Payment</a>
+  </div>
+</div>
+
+<div class="kpi-grid">
+  <div class="kpi-card primary">
+    <div class="kpi-label">{% if has_filters %}Filtered Total Paid{% else %}Total Paid (All Time){% endif %}</div>
+    <div class="kpi-value">₹ {{ total_amount|inr }}</div>
+    <div class="kpi-sub">{{ payments_count }} payment entr{{ payments_count|pluralize:"y,ies" }}</div>
+  </div>
+  <div class="kpi-card highlight">
+    <div class="kpi-label">This Month ({{ current_month_label }})</div>
+    <div class="kpi-value">₹ {{ current_month_total|inr }}</div>
+    <div class="kpi-sub">Total paid across all individuals</div>
+  </div>
+  <div class="kpi-card success">
+    <div class="kpi-label">Individuals in View</div>
+    <div class="kpi-value">{{ distinct_people_count }}</div>
+    <div class="kpi-sub">{% if person_filter %}Filtered: {{ person_filter }}{% else %}Distinct recipients{% endif %}</div>
+  </div>
+</div>
+
+<div id="add-payment" class="card no-print">
+  <div class="card-header">
+    <h2 class="card-title">+ Add Payment to Individual</h2>
+    <span class="text-muted" style="font-size: 12px;">Enter person name, date, amount, and reason given</span>
+  </div>
+  <div class="card-body">
+    <form method="post" action="{% url 'billing:individual_payments' %}">
+      {% csrf_token %}
+      <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
+        <div class="form-group">
+          <label for="{{ form.person_name.id_for_label }}">Person Name *</label>
+          {{ form.person_name }}
+          {% if form.person_name.errors %}
+            <small class="text-danger">{{ form.person_name.errors|join:", " }}</small>
+          {% endif %}
+        </div>
+        <div class="form-group">
+          <label for="{{ form.payment_date.id_for_label }}">Payment Date *</label>
+          {{ form.payment_date }}
+          {% if form.payment_date.errors %}
+            <small class="text-danger">{{ form.payment_date.errors|join:", " }}</small>
+          {% endif %}
+        </div>
+        <div class="form-group">
+          <label for="{{ form.amount.id_for_label }}">Amount (₹) *</label>
+          {{ form.amount }}
+          {% if form.amount.errors %}
+            <small class="text-danger">{{ form.amount.errors|join:", " }}</small>
+          {% endif %}
+        </div>
+        <div class="form-group">
+          <label for="{{ form.payment_mode.id_for_label }}">Payment Mode</label>
+          {{ form.payment_mode }}
+          {% if form.payment_mode.errors %}
+            <small class="text-danger">{{ form.payment_mode.errors|join:", " }}</small>
+          {% endif %}
+        </div>
+        <div class="form-group">
+          <label for="{{ form.work_site.id_for_label }}">Work Site (Optional)</label>
+          {{ form.work_site }}
+        </div>
+        <div class="form-group">
+          <label for="{{ form.reference_no.id_for_label }}">Ref / UTR / Voucher No.</label>
+          {{ form.reference_no }}
+        </div>
+        <div class="form-group" style="grid-column: 1 / -1;">
+          <label for="{{ form.reason.id_for_label }}">Reason Given *</label>
+          {{ form.reason }}
+          {% if form.reason.errors %}
+            <small class="text-danger">{{ form.reason.errors|join:", " }}</small>
+          {% endif %}
+        </div>
+      </div>
+      <datalist id="payment-person-suggestions">
+        {% for name in person_choices %}
+          <option value="{{ name }}"></option>
+        {% endfor %}
+      </datalist>
+      <div class="flex-row" style="margin-top: 14px;">
+        <button type="submit" class="btn btn-accent">Save Payment</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header no-print">
+    <form method="get" style="width: 100%; display: flex; flex-direction: column; gap: 10px; margin: 0;">
+      <div class="flex-row" style="gap: 8px;">
+        <input type="text" name="q" value="{{ query }}" placeholder="Search person name, reason, ref no..." style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 230px; flex: 1;">
+        <select name="month" aria-label="Filter by month" style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;">
+          <option value="">All Months</option>
+          {% for val, label in month_choices %}
+            <option value="{{ val }}" {% if month_filter == val %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <select name="person" aria-label="Filter by person" style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;">
+          <option value="">All Persons</option>
+          {% for name in person_choices %}
+            <option value="{{ name }}" {% if person_filter|lower == name|lower %}selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select>
+        <select name="mode" aria-label="Filter by mode" style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;">
+          <option value="">All Modes</option>
+          {% for val, label in mode_choices %}
+            <option value="{{ val }}" {% if mode_filter == val %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <select name="site" aria-label="Filter by work site" style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;">
+          <option value="">All Work Sites</option>
+          <option value="none" {% if site_filter == 'none' %}selected{% endif %}>General (No Site)</option>
+          {% for s in sites %}
+            <option value="{{ s.id }}" {% if site_filter == s.id|stringformat:"s" %}selected{% endif %}>{{ s.client_name }} — {{ s.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="flex-row justify-between" style="gap: 8px;">
+        <div class="flex-row" style="gap: 8px;">
+          <label class="text-muted" style="font-size: 12px;">From:
+            <input type="date" name="date_from" value="{{ date_from }}" style="padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px;">
+          </label>
+          <label class="text-muted" style="font-size: 12px;">To:
+            <input type="date" name="date_to" value="{{ date_to }}" style="padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px;">
+          </label>
+        </div>
+        <div class="flex-row" style="gap: 8px;">
+          <button type="submit" class="btn btn-sm btn-primary">Apply Filters</button>
+          {% if has_filters %}
+            <a href="{% url 'billing:individual_payments' %}" class="btn btn-sm">Clear Filters</a>
+          {% endif %}
+        </div>
+      </div>
+    </form>
+  </div>
+
+  {% if person_totals %}
+    <div style="padding: 10px 18px; border-bottom: 1px solid var(--border-light); background: #f8fafc;" class="no-print">
+      <div class="text-muted" style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 6px;">
+        Person-wise Totals (Current Filter)
+      </div>
+      <div class="flex-row" style="gap: 6px;">
+        {% for pt in person_totals %}
+          <a href="?person={{ pt.name|urlencode }}{% if month_filter %}&month={{ month_filter|urlencode }}{% endif %}{% if mode_filter %}&mode={{ mode_filter|urlencode }}{% endif %}{% if site_filter %}&site={{ site_filter|urlencode }}{% endif %}" class="pill pill-link" style="text-decoration: none;">
+            {{ pt.name }}: ₹ {{ pt.total|inr }} ({{ pt.count }})
+          </a>
+        {% endfor %}
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th style="width: 105px;">Date</th>
+          <th>Person Name</th>
+          <th>Reason Given</th>
+          <th style="width: 115px;">Mode</th>
+          <th>Work Site</th>
+          <th style="width: 130px;">Ref / UTR</th>
+          <th style="width: 140px;">Amount (₹)</th>
+          <th style="width: 115px;" class="no-print">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in payments %}
+          <tr>
+            <td class="text-center">{{ p.payment_date|date:"d-m-Y" }}</td>
+            <td class="fw-bold">
+              <a href="?person={{ p.person_name|urlencode }}" style="color: var(--primary); text-decoration: none;">
+                {{ p.person_name }}
+              </a>
+            </td>
+            <td>{{ p.reason }}</td>
+            <td class="text-center"><span class="pill">{{ p.get_payment_mode_display }}</span></td>
+            <td>
+              {% if p.work_site %}
+                <a href="{% url 'billing:work_site_detail' p.work_site.id %}" class="pill pill-link" style="text-decoration: none;">
+                  {{ p.work_site.name }}
+                </a>
+              {% else %}
+                <span class="text-muted">General</span>
+              {% endif %}
+            </td>
+            <td class="text-center text-muted">{{ p.reference_no|default:"—" }}</td>
+            <td class="text-right num fw-bold">₹ {{ p.amount|inr }}</td>
+            <td class="no-print">
+              <div class="flex-row" style="gap: 5px; justify-content: center;">
+                <a href="{% url 'billing:individual_payment_edit' p.id %}" class="btn btn-xs">Edit</a>
+                <form method="post" action="{% url 'billing:individual_payment_delete' p.id %}" style="margin: 0;" onsubmit="return confirm('Delete payment of ₹ {{ p.amount|inr }} to {{ p.person_name|escapejs }}?');">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-danger btn-xs">Del</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="8" class="text-center text-muted" style="padding: 28px;">
+              {% if has_filters %}
+                No payment records match the selected filters. <a href="{% url 'billing:individual_payments' %}" style="color: var(--primary);">Reset filters</a>
+              {% else %}
+                No individual payments recorded yet. Use the form above to record your first payment.
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+      {% if payments %}
+        <tfoot>
+          <tr class="grand-row">
+            <td colspan="6" class="text-right">Total ({{ payments_count }} payment{{ payments_count|pluralize }})</td>
+            <td class="text-right num">₹ {{ total_amount|inr }}</td>
+            <td class="no-print"></td>
+          </tr>
+        </tfoot>
+      {% endif %}
+    </table>
+  </div>
+</div>
+{% endblock %}

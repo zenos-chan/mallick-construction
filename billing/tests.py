@@ -20,6 +20,7 @@ from .models import (
     Bill,
     ClientInquiry,
     ClientReview,
+    IndividualPayment,
     MeasurementRow,
     MeasurementSection,
     QuotationItem,
@@ -921,3 +922,282 @@ class SiteQuotationTests(TestCase):
         self.assertContains(resp, reverse('billing:rate_list_manager'))
         self.assertContains(resp, reverse('billing:public_site_manager'))
         self.assertContains(resp, reverse('billing:company_settings'))
+
+    def test_bill_making_autosave_elements_render(self):
+        import datetime
+
+        create_resp = self.client.get(reverse('billing:bill_create'))
+        self.assertEqual(create_resp.status_code, 200)
+        self.assertContains(create_resp, 'id="bill-making-form"')
+        self.assertContains(create_resp, 'id="bill-form-autosave-status"')
+        self.assertContains(create_resp, 'id="bill-form-restore-banner"')
+
+        bill = Bill.objects.create(
+            client_name='AutoSave Client',
+            building_name='Block B',
+            bill_number='R.A Bill No.1',
+            bill_date=datetime.date(2026, 11, 28),
+            contractor_gstin='22FRBPM1596N1ZE',
+        )
+        detail_resp = self.client.get(reverse('billing:bill_detail', args=[bill.id]))
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertContains(detail_resp, 'id="bill-workspace"')
+        self.assertContains(detail_resp, 'id="autosave-status"')
+        self.assertContains(detail_resp, 'id="btn-save-now"')
+        self.assertContains(detail_resp, 'id="autosave-restore-banner"')
+
+        print_resp = self.client.get(reverse('billing:bill_print', args=[bill.id]) + '?sheets=all')
+        self.assertEqual(print_resp.status_code, 200)
+        self.assertContains(print_resp, '<span>TAX INVOICE</span>', html=True)
+        self.assertNotContains(print_resp, 'RUNNING ACCOUNT BILL')
+        self.assertNotContains(print_resp, 'AUTHORIZED SIGNATORY')
+        self.assertContains(print_resp, '22FRBPM1596N1ZE')
+        self.assertContains(print_resp, 'Billed To / Project Details')
+        self.assertContains(print_resp, '<div class="gst-company-tagline">Contractor</div>', html=True)
+
+    def test_database_backup_and_restore_workflow(self):
+        import datetime
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        # Non-staff user is blocked (403)
+        User = get_user_model()
+        clerk = User.objects.create_user(username='backup_clerk', password='StrongPassword123!', is_staff=False)
+        self.client.force_login(clerk)
+        self.assertEqual(self.client.get(reverse('billing:database_backup')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('billing:database_backup_bundle')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('billing:database_backup_sql')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('billing:database_backup_json')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('billing:database_backup_sqlite')).status_code, 403)
+
+        # Staff user can access Backup Center and download backups
+        self.user.is_staff = True
+        self.user.save()
+        self.client.force_login(self.user)
+
+        site = WorkSite.objects.create(name='Backup Site', site_code='BKP-01', client_name='Backup Client')
+        bill = Bill.objects.create(
+            work_site=site,
+            client_name='Backup Client',
+            building_name='Backup Site',
+            bill_number='BKP-01/2026/RA-01',
+            bill_date=datetime.date(2026, 11, 28),
+        )
+        sec = MeasurementSection.objects.create(bill=bill, serial_no=1, title='Slab', order=1)
+        MeasurementRow.objects.create(section=sec, particulars='Main', nos_1=Decimal('2'), nos_2=Decimal('3'), order=1)
+
+        center_resp = self.client.get(reverse('billing:database_backup'))
+        self.assertEqual(center_resp.status_code, 200)
+        self.assertContains(center_resp, 'Download Full Backup (.json)')
+
+        json_resp = self.client.get(reverse('billing:database_backup_json'))
+        self.assertEqual(json_resp.status_code, 200)
+        self.assertIn('attachment; filename="mallick_backup_', json_resp['Content-Disposition'])
+        backup_payload = json.loads(json_resp.content.decode('utf-8'))
+        self.assertTrue(any(obj['model'] == 'billing.bill' for obj in backup_payload))
+
+        sqlite_resp = self.client.get(reverse('billing:database_backup_sqlite'))
+        self.assertEqual(sqlite_resp.status_code, 200)
+        self.assertIn('attachment; filename="mallick_db_', sqlite_resp['Content-Disposition'])
+        self.assertTrue(sqlite_resp.content.startswith(b'SQLite format 3'))
+
+        # Delete the bill, then restore from the downloaded JSON backup
+        bill.delete()
+        self.assertEqual(Bill.objects.count(), 0)
+        upload = SimpleUploadedFile('backup.json', json_resp.content, content_type='application/json')
+        restore_resp = self.client.post(reverse('billing:database_backup_restore'), {'backup_file': upload})
+        self.assertRedirects(restore_resp, reverse('billing:database_backup'))
+        restored_bill = Bill.objects.get(bill_number='BKP-01/2026/RA-01')
+        self.assertEqual(restored_bill.measurement_sections.first().total_quantity, Decimal('6'))
+
+        # Dashboard displays one-click Backup DB button for staff users
+        dash_resp = self.client.get(reverse('billing:dashboard'))
+        self.assertContains(dash_resp, reverse('billing:database_backup_bundle'))
+
+        # Create an IndividualPayment, verify .sql dump and .zip bundle, and restore from .zip
+        import zipfile
+
+        IndividualPayment.objects.create(
+            person_name='Backup Worker',
+            payment_date=datetime.date(2026, 11, 29),
+            amount=Decimal('2500.00'),
+            reason='Backup test wage',
+            work_site=site,
+        )
+
+        sql_resp = self.client.get(reverse('billing:database_backup_sql'))
+        self.assertEqual(sql_resp.status_code, 200)
+        self.assertIn('attachment; filename="mallick_backup_', sql_resp['Content-Disposition'])
+        sql_text = sql_resp.content.decode('utf-8')
+        self.assertIn('BEGIN;', sql_text)
+        self.assertIn('INSERT INTO "billing_individualpayment"', sql_text)
+        self.assertIn('Backup test wage', sql_text)
+        self.assertIn('COMMIT;', sql_text)
+
+        bundle_resp = self.client.get(reverse('billing:database_backup_bundle'))
+        self.assertEqual(bundle_resp.status_code, 200)
+        self.assertIn('attachment; filename="mallick_backup_bundle_', bundle_resp['Content-Disposition'])
+        with zipfile.ZipFile(io.BytesIO(bundle_resp.content), 'r') as zf:
+            names = set(zf.namelist())
+            self.assertEqual(names, {'mallick_backup.json', 'mallick_database.sql', 'backup_manifest.json', 'README.txt'})
+            manifest = json.loads(zf.read('backup_manifest.json').decode('utf-8'))
+            self.assertEqual(manifest['counts']['individual_payments'], 1)
+            self.assertEqual(manifest['counts']['bills'], 1)
+
+        # Delete records and restore directly from the downloaded .zip bundle
+        IndividualPayment.objects.all().delete()
+        Bill.objects.all().delete()
+        zip_upload = SimpleUploadedFile('mallick_backup_bundle.zip', bundle_resp.content, content_type='application/zip')
+        zip_restore_resp = self.client.post(reverse('billing:database_backup_restore'), {'backup_file': zip_upload})
+        self.assertRedirects(zip_restore_resp, reverse('billing:database_backup'))
+        self.assertEqual(Bill.objects.count(), 1)
+        self.assertEqual(IndividualPayment.objects.filter(person_name='Backup Worker').count(), 1)
+
+    def test_individual_payments_add_filter_edit_delete_and_export(self):
+        import datetime
+
+        site = WorkSite.objects.create(name='Raipur Warehouse', site_code='RW-01', client_name='Apex Logistics')
+
+        # Navbar includes link to Individual Payments
+        dash_resp = self.client.get(reverse('billing:dashboard'))
+        self.assertContains(dash_resp, reverse('billing:individual_payments'))
+
+        # Validation rejects zero or negative amounts
+        bad_resp = self.client.post(
+            reverse('billing:individual_payments'),
+            {
+                'person_name': 'Ramesh Kumar',
+                'payment_date': '2026-11-15',
+                'amount': '0',
+                'payment_mode': IndividualPayment.MODE_CASH,
+                'reason': 'Advance',
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 200)
+        self.assertEqual(IndividualPayment.objects.count(), 0)
+
+        # Create multiple payments across months, people, modes, and sites
+        resp1 = self.client.post(
+            reverse('billing:individual_payments'),
+            {
+                'person_name': 'Ramesh Kumar',
+                'payment_date': '2026-11-10',
+                'amount': '5500.00',
+                'payment_mode': IndividualPayment.MODE_UPI,
+                'work_site': site.id,
+                'reference_no': 'UTR12345',
+                'reason': 'Mason weekly labour advance',
+            },
+        )
+        self.assertRedirects(resp1, reverse('billing:individual_payments'))
+
+        self.client.post(
+            reverse('billing:individual_payments'),
+            {
+                'person_name': 'Suresh Yadav',
+                'payment_date': '2026-11-22',
+                'amount': '3200.50',
+                'payment_mode': IndividualPayment.MODE_CASH,
+                'reason': 'Site diesel and transport reimbursement',
+            },
+        )
+        self.client.post(
+            reverse('billing:individual_payments'),
+            {
+                'person_name': 'Ramesh Kumar',
+                'payment_date': '2026-10-18',
+                'amount': '4000.00',
+                'payment_mode': IndividualPayment.MODE_BANK,
+                'work_site': site.id,
+                'reason': 'October slab centering advance',
+            },
+        )
+        self.assertEqual(IndividualPayment.objects.count(), 3)
+
+        # Unfiltered list shows all 3 entries and total 12,700.50
+        all_resp = self.client.get(reverse('billing:individual_payments'))
+        self.assertEqual(all_resp.status_code, 200)
+        self.assertEqual(all_resp.context['payments_count'], 3)
+        self.assertEqual(all_resp.context['total_amount'], Decimal('12700.50'))
+        self.assertContains(all_resp, 'Mason weekly labour advance')
+        self.assertContains(all_resp, 'October slab centering advance')
+
+        # Filter by month (2026-11)
+        nov_resp = self.client.get(reverse('billing:individual_payments'), {'month': '2026-11'})
+        self.assertEqual(nov_resp.context['payments_count'], 2)
+        self.assertEqual(nov_resp.context['total_amount'], Decimal('8700.50'))
+        self.assertContains(nov_resp, 'Ramesh Kumar')
+        self.assertContains(nov_resp, 'Suresh Yadav')
+        self.assertNotContains(nov_resp, 'October slab centering advance')
+
+        # Filter by person name
+        ramesh_resp = self.client.get(reverse('billing:individual_payments'), {'person': 'Ramesh Kumar'})
+        self.assertEqual(ramesh_resp.context['payments_count'], 2)
+        self.assertEqual(ramesh_resp.context['total_amount'], Decimal('9500.00'))
+        self.assertEqual(
+            [p.person_name for p in ramesh_resp.context['payments']],
+            ['Ramesh Kumar', 'Ramesh Kumar'],
+        )
+        self.assertNotContains(ramesh_resp, 'Site diesel and transport reimbursement')
+
+        # Combined filter: month + person + mode
+        combo_resp = self.client.get(
+            reverse('billing:individual_payments'),
+            {'month': '2026-11', 'person': 'Ramesh Kumar', 'mode': IndividualPayment.MODE_UPI},
+        )
+        self.assertEqual(combo_resp.context['payments_count'], 1)
+        self.assertEqual(combo_resp.context['total_amount'], Decimal('5500.00'))
+
+        # Filter by search query (reason) and date range
+        q_resp = self.client.get(reverse('billing:individual_payments'), {'q': 'diesel'})
+        self.assertEqual(q_resp.context['payments_count'], 1)
+        self.assertContains(q_resp, 'Suresh Yadav')
+
+        range_resp = self.client.get(
+            reverse('billing:individual_payments'),
+            {'date_from': '2026-11-15', 'date_to': '2026-11-30'},
+        )
+        self.assertEqual(range_resp.context['payments_count'], 1)
+        self.assertEqual(range_resp.context['total_amount'], Decimal('3200.50'))
+
+        # Filter by Work Site ('none' vs specific site)
+        site_resp = self.client.get(reverse('billing:individual_payments'), {'site': str(site.id)})
+        self.assertEqual(site_resp.context['payments_count'], 2)
+        general_resp = self.client.get(reverse('billing:individual_payments'), {'site': 'none'})
+        self.assertEqual(general_resp.context['payments_count'], 1)
+
+        # Edit payment
+        p_edit = IndividualPayment.objects.get(payment_date=datetime.date(2026, 10, 18))
+        edit_resp = self.client.post(
+            reverse('billing:individual_payment_edit', args=[p_edit.id]),
+            {
+                'person_name': 'Ramesh Kumar',
+                'payment_date': '2026-10-19',
+                'amount': '4500.00',
+                'payment_mode': IndividualPayment.MODE_BANK,
+                'work_site': site.id,
+                'reference_no': 'NEFT99',
+                'reason': 'Updated October slab centering advance',
+            },
+        )
+        self.assertRedirects(edit_resp, reverse('billing:individual_payments'))
+        p_edit.refresh_from_db()
+        self.assertEqual(p_edit.amount, Decimal('4500.00'))
+        self.assertEqual(p_edit.reason, 'Updated October slab centering advance')
+
+        # Excel export respects active filters
+        xls_resp = self.client.get(
+            reverse('billing:individual_payments_export_excel'),
+            {'month': '2026-11'},
+        )
+        self.assertEqual(xls_resp.status_code, 200)
+        self.assertIn('individual_payments_', xls_resp['Content-Disposition'])
+        wb = openpyxl.load_workbook(io.BytesIO(xls_resp.content))
+        ws = wb['INDIVIDUAL PAYMENTS']
+        self.assertEqual(ws['C5'].value, 'Suresh Yadav')
+        self.assertEqual(ws['C6'].value, 'Ramesh Kumar')
+        self.assertEqual(ws['D7'].value, '=SUM(D5:D6)')
+
+        # Delete payment
+        del_resp = self.client.post(reverse('billing:individual_payment_delete', args=[p_edit.id]))
+        self.assertRedirects(del_resp, reverse('billing:individual_payments'))
+        self.assertEqual(IndividualPayment.objects.count(), 2)

@@ -5,6 +5,7 @@ from .models import (
     ClientInquiry,
     ClientReview,
     CompanyProfile,
+    IndividualPayment,
     RateListItem,
     ShowcaseProject,
     SiteQuotation,
@@ -232,3 +233,51 @@ class RateListItemForm(forms.ModelForm):
     class Meta:
         model = RateListItem
         fields = ['serial_no', 'description', 'unit', 'rate', 'supports_height_escalation', 'is_active', 'order']
+
+
+class IndividualPaymentForm(forms.ModelForm):
+    class Meta:
+        model = IndividualPayment
+        fields = [
+            'person_name',
+            'payment_date',
+            'amount',
+            'payment_mode',
+            'work_site',
+            'reference_no',
+            'reason',
+        ]
+        widgets = {
+            'person_name': forms.TextInput(
+                attrs={
+                    'placeholder': 'e.g. Ramesh Kumar',
+                    'list': 'payment-person-suggestions',
+                    'autocomplete': 'off',
+                }
+            ),
+            'payment_date': forms.DateInput(attrs={'type': 'date'}),
+            'amount': forms.NumberInput(attrs={'step': '0.01', 'min': '0.01', 'placeholder': '0.00'}),
+            'reference_no': forms.TextInput(attrs={'placeholder': 'Optional UTR / Voucher / Cheque No.'}),
+            'reason': forms.TextInput(
+                attrs={'placeholder': 'e.g. Weekly labour advance, Site supervisor payment, Material transport...'}
+            ),
+        }
+
+    def clean_person_name(self):
+        val = (self.cleaned_data.get('person_name') or '').strip()
+        if not val:
+            raise forms.ValidationError('Please enter the person name.')
+        return val
+
+    def clean_reason(self):
+        val = (self.cleaned_data.get('reason') or '').strip()
+        if not val:
+            raise forms.ValidationError('Please provide a reason for the payment.')
+        return val
+
+    def clean_amount(self):
+        val = self.cleaned_data.get('amount')
+        if val is None or val <= 0:
+            raise forms.ValidationError('Payment amount must be greater than zero.')
+        return val
+

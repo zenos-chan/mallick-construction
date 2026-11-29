@@ -6,7 +6,12 @@
 <div class="card" style="max-width: 780px; margin: 0 auto;">
   <div class="card-header">
     <h2 class="card-title">Default Contractor / Company Profile</h2>
-    <a href="{% url 'billing:dashboard' %}" class="btn btn-sm">Back to Bills</a>
+    <div class="flex-row" style="gap: 8px;">
+      {% if user.is_staff %}
+        <a href="{% url 'billing:database_backup' %}" class="btn btn-sm">Database Backup</a>
+      {% endif %}
+      <a href="{% url 'billing:dashboard' %}" class="btn btn-sm">Back to Bills</a>
+    </div>
   </div>
   <div class="card-body">
     <p class="text-muted" style="margin-top: 0;">

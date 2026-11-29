@@ -5,7 +5,10 @@
 {% block content %}
 <div class="card" style="max-width: 880px; margin: 0 auto;">
   <div class="card-header">
-    <h2 class="card-title">{% if is_edit %}Edit Bill Header &amp; GST Settings{% else %}Create New R.A. Bill{% if site %} for {{ site.name }}{% endif %}{% endif %}</h2>
+    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+      <h2 class="card-title">{% if is_edit %}Edit Bill Header &amp; GST Settings{% else %}Create New R.A. Bill{% if site %} for {{ site.name }}{% endif %}{% endif %}</h2>
+      <span class="pill" id="bill-form-autosave-status" title="Automatically backs up form entries every 2 minutes">Auto-save (2m) • Ready</span>
+    </div>
     {% if is_edit %}
       <a href="{% url 'billing:bill_detail' bill.id %}" class="btn btn-sm">Back to Bill</a>
     {% elif site %}
@@ -15,7 +18,14 @@
     {% endif %}
   </div>
   <div class="card-body">
-    <form method="post">
+    <div id="bill-form-restore-banner" class="alert alert-info" style="display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;">
+      <span id="bill-form-restore-text">Saved draft backup found.</span>
+      <div class="flex-row" style="gap: 6px;">
+        <button type="button" id="bill-form-restore-btn" class="btn btn-primary btn-xs">Restore Backup</button>
+        <button type="button" id="bill-form-discard-btn" class="btn btn-xs">Discard</button>
+      </div>
+    </div>
+    <form method="post" id="bill-making-form" data-draft-key="{% if is_edit %}mallick_bill_form_draft_{{ bill.id }}{% else %}mallick_bill_form_draft_new{% endif %}">
       {% csrf_token %}
       <div class="form-grid">
         {% for field in form %}
@@ -110,6 +120,103 @@
   }
   if (regenBtn) {
     regenBtn.addEventListener('click', () => refreshBillNumber(true, false));
+  }
+
+  // Auto-save draft backup every 2 minutes (+ debounced on edit) so work is preserved on crash/reload
+  const formEl = document.getElementById('bill-making-form');
+  const statusEl = document.getElementById('bill-form-autosave-status');
+  const bannerEl = document.getElementById('bill-form-restore-banner');
+  const bannerTextEl = document.getElementById('bill-form-restore-text');
+  const restoreBtn = document.getElementById('bill-form-restore-btn');
+  const discardBtn = document.getElementById('bill-form-discard-btn');
+  const draftKey = formEl ? formEl.getAttribute('data-draft-key') : null;
+
+  if (formEl && draftKey) {
+    const AUTOSAVE_MS = 120000; // 2 minutes
+    let debounceTimer = null;
+
+    function snapshotFields() {
+      const data = {};
+      formEl.querySelectorAll('input[name], select[name], textarea[name]').forEach((el) => {
+        if (el.name === 'csrfmiddlewaretoken') return;
+        data[el.name] = el.type === 'checkbox' ? el.checked : el.value;
+      });
+      return data;
+    }
+
+    const initialSnapshot = JSON.stringify(snapshotFields());
+
+    function formatTime(ts) {
+      return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function saveDraftBackup() {
+      try {
+        const fields = snapshotFields();
+        const now = Date.now();
+        localStorage.setItem(draftKey, JSON.stringify({ savedAt: now, fields }));
+        if (statusEl) {
+          statusEl.textContent = 'Backup saved • ' + formatTime(now);
+        }
+      } catch (e) {
+        // Ignore storage quota errors
+      }
+    }
+
+    function scheduleDraftSave() {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(saveDraftBackup, 1500);
+    }
+
+    formEl.addEventListener('input', scheduleDraftSave);
+    formEl.addEventListener('change', scheduleDraftSave);
+    setInterval(saveDraftBackup, AUTOSAVE_MS);
+    window.addEventListener('beforeunload', () => {
+      if (JSON.stringify(snapshotFields()) !== initialSnapshot) {
+        saveDraftBackup();
+      }
+    });
+
+    formEl.addEventListener('submit', () => {
+      try {
+        localStorage.removeItem(draftKey);
+      } catch (e) {}
+    });
+
+    // Offer restore if a saved backup exists and differs from current form values
+    try {
+      const raw = localStorage.getItem(draftKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.fields && JSON.stringify(parsed.fields) !== initialSnapshot) {
+          if (bannerTextEl) {
+            bannerTextEl.textContent = 'Unsaved draft backup found from ' + formatTime(parsed.savedAt || Date.now()) + '.';
+          }
+          if (bannerEl) bannerEl.style.display = 'flex';
+          if (restoreBtn) {
+            restoreBtn.addEventListener('click', () => {
+              Object.entries(parsed.fields).forEach(([name, val]) => {
+                const el = formEl.elements.namedItem(name);
+                if (!el) return;
+                if (el.type === 'checkbox') {
+                  el.checked = Boolean(val);
+                } else {
+                  el.value = val;
+                }
+              });
+              if (bannerEl) bannerEl.style.display = 'none';
+              if (statusEl) statusEl.textContent = 'Backup restored ✓';
+            });
+          }
+          if (discardBtn) {
+            discardBtn.addEventListener('click', () => {
+              localStorage.removeItem(draftKey);
+              if (bannerEl) bannerEl.style.display = 'none';
+            });
+          }
+        }
+      }
+    } catch (e) {}
   }
 })();
 </script>

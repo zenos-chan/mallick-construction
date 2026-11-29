@@ -6,6 +6,7 @@ from .models import (
     ClientInquiry,
     ClientReview,
     CompanyProfile,
+    IndividualPayment,
     MeasurementRow,
     MeasurementSection,
     QuotationItem,
@@ -115,3 +116,11 @@ class SiteQuotationAdmin(admin.ModelAdmin):
     list_filter = ('status', 'quotation_mode', 'work_site')
     search_fields = ('quotation_number', 'client_name', 'site_name')
     inlines = [QuotationItemInline]
+
+
+@admin.register(IndividualPayment)
+class IndividualPaymentAdmin(admin.ModelAdmin):
+    list_display = ('person_name', 'payment_date', 'amount', 'payment_mode', 'work_site', 'reason')
+    list_filter = ('payment_mode', 'work_site', 'payment_date')
+    search_fields = ('person_name', 'reason', 'reference_no')
+

@@ -1,9 +1,12 @@
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 import io
 import json
 import re
+import sqlite3
+import tempfile
+import zipfile
 from pathlib import Path
 
 from django.conf import settings
@@ -12,16 +15,24 @@ from django.contrib.auth import get_user_model, login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.views import LoginView
-from django.db import OperationalError, ProgrammingError, transaction
-from django.db.models import Q
+from django.core.management import call_command
+from django.db import OperationalError, ProgrammingError, connection, transaction
+from django.db.models import Count, Q, Sum
 from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
+from .backup_io import (
+    build_backup_zip_bundle,
+    dump_json_backup,
+    dump_sql_backup,
+    reset_postgresql_sequences,
+)
 from .excel_io import (
     export_bill_to_workbook,
+    export_payments_to_workbook,
     export_quotation_to_workbook,
     import_bill_from_workbook,
     sync_rate_list_from_reference,
@@ -32,6 +43,7 @@ from .forms import (
     ClientReviewForm,
     CompanyProfileForm,
     ExcelImportForm,
+    IndividualPaymentForm,
     RateListItemForm,
     ShowcaseProjectForm,
     SiteQuotationForm,
@@ -45,6 +57,7 @@ from .models import (
     ClientInquiry,
     ClientReview,
     CompanyProfile,
+    IndividualPayment,
     MeasurementRow,
     MeasurementSection,
     QuotationItem,
@@ -2053,4 +2066,447 @@ def quotation_item_delete(request, item_id):
     if _is_ajax(request):
         return JsonResponse({'ok': True, 'summary': _quotation_summary_dict(quotation)})
     return redirect('billing:quotation_detail', quotation_id=quotation.id)
+
+
+# ----------------- DATABASE BACKUP & RESTORE -----------------
+
+def _require_staff_or_forbidden(request):
+    if not request.user.is_staff:
+        return HttpResponseForbidden('Staff access required to manage database backups.')
+    return None
+
+
+@billing_login_required
+def database_backup_center(request):
+    denied = _require_staff_or_forbidden(request)
+    if denied:
+        return denied
+
+    User = get_user_model()
+    is_sqlite = connection.vendor == 'sqlite'
+    db_name = str(settings.DATABASES['default'].get('NAME', ''))
+    db_path = Path(db_name) if db_name and db_name != ':memory:' else None
+    sqlite_size_kb = round(db_path.stat().st_size / 1024, 1) if (is_sqlite and db_path and db_path.exists()) else None
+
+    stats = [
+        ('Work Sites', WorkSite.objects.count()),
+        ('R.A. Bills', Bill.objects.count()),
+        ('Abstract Items', AbstractItem.objects.count()),
+        ('Measurement Sections', MeasurementSection.objects.count()),
+        ('Measurement Rows', MeasurementRow.objects.count()),
+        ('Steel Sections', SteelSection.objects.count()),
+        ('Steel Rows', SteelRow.objects.count()),
+        ('Site Quotations', SiteQuotation.objects.count()),
+        ('Quotation Items', QuotationItem.objects.count()),
+        ('Rate List Items', RateListItem.objects.count()),
+        ('Individual Payments', IndividualPayment.objects.count()),
+        ('Showcase Projects', ShowcaseProject.objects.count()),
+        ('Client Reviews', ClientReview.objects.count()),
+        ('Client Inquiries', ClientInquiry.objects.count()),
+        ('Users', User.objects.count()),
+    ]
+    db_engine = 'SQLite' if is_sqlite else ('Neon / PostgreSQL' if connection.vendor == 'postgresql' else connection.vendor.title())
+    return render(
+        request,
+        'billing/database_backup.html',
+        {
+            'is_sqlite': is_sqlite,
+            'is_postgres': connection.vendor == 'postgresql',
+            'is_vercel': settings.IS_VERCEL,
+            'db_engine': db_engine,
+            'sqlite_size_kb': sqlite_size_kb,
+            'stats': stats,
+            'total_records': sum(c for _, c in stats),
+        },
+    )
+
+
+def _attach_backup_headers(resp: HttpResponse, filename: str) -> HttpResponse:
+    resp['Content-Disposition'] = f'attachment; filename="{filename}"'
+    resp['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    return resp
+
+
+@billing_login_required
+def database_backup_download_bundle(request):
+    """One-click .zip backup bundle containing JSON backup, SQL dump, and manifest."""
+    denied = _require_staff_or_forbidden(request)
+    if denied:
+        return denied
+
+    zip_bytes, _ = build_backup_zip_bundle()
+    stamp = timezone.localtime().strftime('%Y%m%d_%H%M%S')
+    resp = HttpResponse(zip_bytes, content_type='application/zip')
+    return _attach_backup_headers(resp, f'mallick_backup_bundle_{stamp}.zip')
+
+
+@billing_login_required
+def database_backup_download_sql(request):
+    """One-click pure-Python SQL dump compatible with Neon PostgreSQL and SQLite."""
+    denied = _require_staff_or_forbidden(request)
+    if denied:
+        return denied
+
+    sql_text = dump_sql_backup()
+    stamp = timezone.localtime().strftime('%Y%m%d_%H%M%S')
+    resp = HttpResponse(sql_text, content_type='application/sql; charset=utf-8')
+    return _attach_backup_headers(resp, f'mallick_backup_{stamp}.sql')
+
+
+@billing_login_required
+def database_backup_download_json(request):
+    denied = _require_staff_or_forbidden(request)
+    if denied:
+        return denied
+
+    json_text = dump_json_backup()
+    stamp = timezone.localtime().strftime('%Y%m%d_%H%M%S')
+    resp = HttpResponse(json_text, content_type='application/json; charset=utf-8')
+    return _attach_backup_headers(resp, f'mallick_backup_{stamp}.json')
+
+
+@billing_login_required
+def database_backup_download_sqlite(request):
+    denied = _require_staff_or_forbidden(request)
+    if denied:
+        return denied
+
+    if connection.vendor != 'sqlite':
+        messages.warning(
+            request,
+            'Raw SQLite file download is only available in local SQLite mode. Use JSON Backup for PostgreSQL.',
+        )
+        return redirect('billing:database_backup')
+
+    connection.ensure_connection()
+    db_name = str(settings.DATABASES['default'].get('NAME', ''))
+    db_path = Path(db_name) if db_name and db_name != ':memory:' and not db_name.startswith('file:') else None
+
+    with tempfile.NamedTemporaryFile(suffix='.sqlite3') as tmp:
+        dst = sqlite3.connect(tmp.name)
+        try:
+            if db_path and db_path.exists():
+                src = sqlite3.connect(str(db_path))
+                try:
+                    src.backup(dst)
+                finally:
+                    src.close()
+            else:
+                # Fallback for in-memory test databases where sqlite3.backup() can block on open transactions
+                dump_sql = '\n'.join(connection.connection.iterdump())
+                dst.executescript(dump_sql)
+        finally:
+            dst.close()
+        tmp.seek(0)
+        data = tmp.read()
+
+    stamp = timezone.localtime().strftime('%Y%m%d_%H%M%S')
+    resp = HttpResponse(data, content_type='application/x-sqlite3')
+    return _attach_backup_headers(resp, f'mallick_db_{stamp}.sqlite3')
+
+
+@billing_login_required
+@require_POST
+def database_backup_restore_json(request):
+    denied = _require_staff_or_forbidden(request)
+    if denied:
+        return denied
+
+    uploaded = request.FILES.get('backup_file')
+    if not uploaded:
+        messages.error(request, 'Please select a .json or .zip backup file to restore.')
+        return redirect('billing:database_backup')
+
+    lower_name = uploaded.name.lower()
+    if not (lower_name.endswith('.json') or lower_name.endswith('.zip')):
+        messages.error(request, 'Invalid file format. Please upload a .json or .zip backup file.')
+        return redirect('billing:database_backup')
+
+    try:
+        raw_upload = uploaded.read()
+        if lower_name.endswith('.zip'):
+            with zipfile.ZipFile(io.BytesIO(raw_upload), 'r') as zf:
+                json_members = [
+                    name for name in zf.namelist()
+                    if name.lower().endswith('.json') and not name.lower().endswith('backup_manifest.json')
+                ]
+                preferred = 'mallick_backup.json' if 'mallick_backup.json' in json_members else (json_members[0] if json_members else None)
+                if not preferred:
+                    raise ValueError('No JSON backup found inside the .zip archive.')
+                raw_bytes = zf.read(preferred)
+        else:
+            raw_bytes = raw_upload
+        parsed = json.loads(raw_bytes.decode('utf-8'))
+    except Exception:
+        messages.error(request, 'Could not parse backup file. Make sure it is a valid .json or backup .zip archive.')
+        return redirect('billing:database_backup')
+
+    if not isinstance(parsed, list) or not parsed:
+        messages.error(request, 'Backup file is empty or invalid.')
+        return redirect('billing:database_backup')
+
+    allowed_prefixes = ('billing.', 'auth.user', 'auth.group')
+    for entry in parsed:
+        model_label = entry.get('model') if isinstance(entry, dict) else None
+        if not isinstance(model_label, str) or not model_label.startswith(allowed_prefixes):
+            messages.error(request, f'Unsupported record model "{model_label}" in backup file.')
+            return redirect('billing:database_backup')
+
+    with tempfile.NamedTemporaryFile(mode='wb', suffix='.json', delete=True) as tmp:
+        tmp.write(raw_bytes)
+        tmp.flush()
+        try:
+            with transaction.atomic():
+                # Clear billing tables in reverse dependency order before restoring snapshot
+                for model_cls in (
+                    AbstractItem,
+                    MeasurementRow,
+                    MeasurementSection,
+                    SteelRow,
+                    SteelSection,
+                    QuotationItem,
+                    SiteQuotation,
+                    Bill,
+                    IndividualPayment,
+                    WorkSite,
+                    RateListItem,
+                    CompanyProfile,
+                    ShowcaseProject,
+                    ClientReview,
+                    ClientInquiry,
+                ):
+                    model_cls.objects.all().delete()
+                call_command('loaddata', tmp.name, verbosity=0)
+                reset_postgresql_sequences()
+        except Exception as exc:
+            messages.error(request, f'Restore failed (no changes applied): {exc}')
+            return redirect('billing:database_backup')
+
+    messages.success(request, f'Database restored successfully from "{uploaded.name}" ({len(parsed)} records).')
+    return redirect('billing:database_backup')
+
+
+# ----------------- INDIVIDUAL PAYMENTS -----------------
+
+def _parse_iso_date(val: str):
+    if not val:
+        return None
+    try:
+        return date.fromisoformat(val)
+    except ValueError:
+        return None
+
+
+def _filter_individual_payments(request):
+    """Apply query filters (month, person, mode, site, date range, search) to IndividualPayment queryset."""
+    qs = IndividualPayment.objects.select_related('work_site').all()
+
+    query = request.GET.get('q', '').strip()
+    person_filter = request.GET.get('person', '').strip()
+    month_filter = request.GET.get('month', '').strip()
+    mode_filter = request.GET.get('mode', '').strip()
+    site_filter = request.GET.get('site', '').strip()
+    date_from = request.GET.get('date_from', '').strip()
+    date_to = request.GET.get('date_to', '').strip()
+
+    if query:
+        qs = qs.filter(
+            Q(person_name__icontains=query)
+            | Q(reason__icontains=query)
+            | Q(reference_no__icontains=query)
+            | Q(work_site__name__icontains=query)
+        )
+    if person_filter:
+        qs = qs.filter(person_name__iexact=person_filter)
+
+    if re.fullmatch(r'\d{4}-\d{2}', month_filter):
+        year_num, month_num = map(int, month_filter.split('-'))
+        if 1 <= month_num <= 12:
+            qs = qs.filter(payment_date__year=year_num, payment_date__month=month_num)
+        else:
+            month_filter = ''
+    else:
+        month_filter = ''
+
+    valid_modes = {code for code, _ in IndividualPayment.MODE_CHOICES}
+    if mode_filter in valid_modes:
+        qs = qs.filter(payment_mode=mode_filter)
+    else:
+        mode_filter = ''
+
+    if site_filter == 'none':
+        qs = qs.filter(work_site__isnull=True)
+    elif site_filter.isdigit():
+        qs = qs.filter(work_site_id=int(site_filter))
+    else:
+        site_filter = ''
+
+    parsed_from = _parse_iso_date(date_from)
+    if parsed_from:
+        qs = qs.filter(payment_date__gte=parsed_from)
+    else:
+        date_from = ''
+
+    parsed_to = _parse_iso_date(date_to)
+    if parsed_to:
+        qs = qs.filter(payment_date__lte=parsed_to)
+    else:
+        date_to = ''
+
+    filters = {
+        'query': query,
+        'person_filter': person_filter,
+        'month_filter': month_filter,
+        'mode_filter': mode_filter,
+        'site_filter': site_filter,
+        'date_from': date_from,
+        'date_to': date_to,
+        'has_filters': any([query, person_filter, month_filter, mode_filter, site_filter, date_from, date_to]),
+    }
+    return qs, filters
+
+
+def _build_month_choices(selected_month: str = '') -> list[tuple[str, str]]:
+    """Return distinct payment months (plus current month and selected month) sorted newest first."""
+    month_dates = set(IndividualPayment.objects.dates('payment_date', 'month', order='DESC'))
+    today = timezone.localdate()
+    month_dates.add(date(today.year, today.month, 1))
+    if selected_month and re.fullmatch(r'\d{4}-\d{2}', selected_month):
+        y, m = map(int, selected_month.split('-'))
+        if 1 <= m <= 12:
+            month_dates.add(date(y, m, 1))
+    return [(d.strftime('%Y-%m'), d.strftime('%B %Y')) for d in sorted(month_dates, reverse=True)]
+
+
+@billing_login_required
+def individual_payments_list(request):
+    if request.method == 'POST':
+        form = IndividualPaymentForm(request.POST)
+        if form.is_valid():
+            payment = form.save()
+            messages.success(
+                request,
+                f'Recorded payment of ₹ {payment.amount:,.2f} to {payment.person_name} ({payment.payment_date.strftime("%d-%m-%Y")}).',
+            )
+            return redirect('billing:individual_payments')
+    else:
+        form = IndividualPaymentForm(initial={'payment_date': timezone.localdate()})
+
+    qs, filters = _filter_individual_payments(request)
+    payments = list(qs)
+    total_amount = sum((p.amount for p in payments), Decimal('0.00'))
+
+    today = timezone.localdate()
+    current_month_total = (
+        IndividualPayment.objects.filter(payment_date__year=today.year, payment_date__month=today.month).aggregate(
+            total=Sum('amount')
+        )['total']
+        or Decimal('0.00')
+    )
+
+    person_summary_map = {}
+    for p in payments:
+        key = p.person_name.strip().lower()
+        if key not in person_summary_map:
+            person_summary_map[key] = {'name': p.person_name.strip(), 'count': 0, 'total': Decimal('0.00')}
+        person_summary_map[key]['count'] += 1
+        person_summary_map[key]['total'] += p.amount
+    person_totals = sorted(person_summary_map.values(), key=lambda x: (-x['total'], x['name'].lower()))
+
+    distinct_persons = sorted(
+        {name.strip() for name in IndividualPayment.objects.values_list('person_name', flat=True) if name and name.strip()},
+        key=str.lower,
+    )
+
+    return render(
+        request,
+        'billing/payments_list.html',
+        {
+            'form': form,
+            'payments': payments,
+            'total_amount': total_amount,
+            'payments_count': len(payments),
+            'distinct_people_count': len(person_totals),
+            'current_month_total': current_month_total,
+            'current_month_label': today.strftime('%B %Y'),
+            'person_totals': person_totals,
+            'person_choices': distinct_persons,
+            'month_choices': _build_month_choices(filters['month_filter']),
+            'mode_choices': IndividualPayment.MODE_CHOICES,
+            'sites': WorkSite.objects.all(),
+            **filters,
+        },
+    )
+
+
+@billing_login_required
+def individual_payment_edit(request, payment_id):
+    payment = get_object_or_404(IndividualPayment, id=payment_id)
+    if request.method == 'POST':
+        form = IndividualPaymentForm(request.POST, instance=payment)
+        if form.is_valid():
+            updated = form.save()
+            messages.success(request, f'Updated payment to {updated.person_name}.')
+            return redirect('billing:individual_payments')
+    else:
+        form = IndividualPaymentForm(instance=payment)
+
+    distinct_persons = sorted(
+        {name.strip() for name in IndividualPayment.objects.values_list('person_name', flat=True) if name and name.strip()},
+        key=str.lower,
+    )
+    return render(
+        request,
+        'billing/payment_form.html',
+        {
+            'form': form,
+            'payment': payment,
+            'person_choices': distinct_persons,
+        },
+    )
+
+
+@billing_login_required
+@require_POST
+def individual_payment_delete(request, payment_id):
+    payment = get_object_or_404(IndividualPayment, id=payment_id)
+    label = f'{payment.person_name} (₹ {payment.amount:,.2f})'
+    payment.delete()
+    messages.success(request, f'Deleted payment record for {label}.')
+    return redirect('billing:individual_payments')
+
+
+@billing_login_required
+def individual_payments_export_excel(request):
+    qs, filters = _filter_individual_payments(request)
+    payments = list(qs)
+    company = CompanyProfile.get_default()
+
+    parts = []
+    if filters['month_filter']:
+        y, m = map(int, filters['month_filter'].split('-'))
+        parts.append(f'Month: {date(y, m, 1).strftime("%B %Y")}')
+    if filters['person_filter']:
+        parts.append(f'Person: {filters["person_filter"]}')
+    if filters['mode_filter']:
+        parts.append(f'Mode: {dict(IndividualPayment.MODE_CHOICES).get(filters["mode_filter"], filters["mode_filter"])}')
+    if filters['query']:
+        parts.append(f'Search: "{filters["query"]}"')
+    if filters['date_from'] or filters['date_to']:
+        parts.append(f'Dates: {filters["date_from"] or "..."} to {filters["date_to"] or "..."}')
+    filter_summary = ' | '.join(parts) if parts else 'All Recorded Payments'
+
+    wb = export_payments_to_workbook(payments, company, filter_summary=filter_summary)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    stamp = timezone.localtime().strftime('%Y%m%d')
+    resp = HttpResponse(
+        buf.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    resp['Content-Disposition'] = f'attachment; filename="individual_payments_{stamp}.xlsx"'
+    return resp
+
 

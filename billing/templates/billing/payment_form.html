@@ -1,0 +1,69 @@
+{% extends "billing/base.html" %}
+{% load billing_extras %}
+
+{% block title %}Edit Payment — {{ payment.person_name }} — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="card" style="max-width: 780px; margin: 0 auto;">
+  <div class="card-header">
+    <h2 class="card-title">Edit Payment Record</h2>
+    <a href="{% url 'billing:individual_payments' %}" class="btn btn-sm">Back to Payments</a>
+  </div>
+  <div class="card-body">
+    <form method="post">
+      {% csrf_token %}
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="{{ form.person_name.id_for_label }}">Person Name *</label>
+          {{ form.person_name }}
+          {% if form.person_name.errors %}
+            <small class="text-danger">{{ form.person_name.errors|join:", " }}</small>
+          {% endif %}
+        </div>
+        <div class="form-group">
+          <label for="{{ form.payment_date.id_for_label }}">Payment Date *</label>
+          {{ form.payment_date }}
+          {% if form.payment_date.errors %}
+            <small class="text-danger">{{ form.payment_date.errors|join:", " }}</small>
+          {% endif %}
+        </div>
+        <div class="form-group">
+          <label for="{{ form.amount.id_for_label }}">Amount (₹) *</label>
+          {{ form.amount }}
+          {% if form.amount.errors %}
+            <small class="text-danger">{{ form.amount.errors|join:", " }}</small>
+          {% endif %}
+        </div>
+        <div class="form-group">
+          <label for="{{ form.payment_mode.id_for_label }}">Payment Mode</label>
+          {{ form.payment_mode }}
+        </div>
+        <div class="form-group">
+          <label for="{{ form.work_site.id_for_label }}">Work Site (Optional)</label>
+          {{ form.work_site }}
+        </div>
+        <div class="form-group">
+          <label for="{{ form.reference_no.id_for_label }}">Ref / UTR / Voucher No.</label>
+          {{ form.reference_no }}
+        </div>
+        <div class="form-group" style="grid-column: 1 / -1;">
+          <label for="{{ form.reason.id_for_label }}">Reason Given *</label>
+          {{ form.reason }}
+          {% if form.reason.errors %}
+            <small class="text-danger">{{ form.reason.errors|join:", " }}</small>
+          {% endif %}
+        </div>
+      </div>
+      <datalist id="payment-person-suggestions">
+        {% for name in person_choices %}
+          <option value="{{ name }}"></option>
+        {% endfor %}
+      </datalist>
+      <div class="flex-row" style="margin-top: 18px;">
+        <button type="submit" class="btn btn-accent">Update Payment</button>
+        <a href="{% url 'billing:individual_payments' %}" class="btn">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

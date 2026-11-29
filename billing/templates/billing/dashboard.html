@@ -19,6 +19,9 @@
       {% csrf_token %}
       <button type="submit" class="btn">Load Reference Bill (AQ_RA_2)</button>
     </form>
+    {% if user.is_staff %}
+      <a href="{% url 'billing:database_backup_bundle' %}" class="btn" title="One-click download of full database backup (.zip) to your local device">⬇ Backup DB</a>
+    {% endif %}
     <a href="{% url 'billing:quotation_create' %}" class="btn">+ New Quotation</a>
     <a href="{% url 'billing:bill_create' %}" class="btn">+ New Bill</a>
     <a href="{% url 'billing:work_site_create' %}" class="btn btn-accent">+ New Work Site</a>

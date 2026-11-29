@@ -166,6 +166,86 @@
     return null;
   }
 
+  function applyRowSaveResponse(tr, res) {
+    updateSummaryKPIs(res.summary);
+
+    // Update Abstract row values
+    if (tr.classList.contains('abstract-row') && res.item) {
+      const qtyDisplay = tr.querySelector('.abs-qty-display');
+      const manualInput = tr.querySelector('[data-field="manual_quantity"]');
+      if (qtyDisplay) qtyDisplay.textContent = formatINR(res.item.quantity);
+      if (
+        manualInput &&
+        document.activeElement !== manualInput &&
+        tr.querySelector('[data-field="source_type"]').value === 'MANUAL'
+      ) {
+        manualInput.value = parseFloat(res.item.quantity);
+      }
+      const amtEl = tr.querySelector('.abs-amount');
+      if (amtEl) amtEl.textContent = '₹ ' + formatINR(res.item.amount);
+    }
+
+    // Update Measurement row & section total
+    if (tr.classList.contains('measurement-row') && res.row) {
+      const qEl = tr.querySelector('.meas-qty');
+      const qVal = parseFloat(res.row.quantity || '0');
+      if (qEl) qEl.textContent = formatINR(res.row.quantity);
+      tr.classList.toggle('deduction-row', qVal < 0);
+      const secCard = tr.closest('.measurement-section-card');
+      if (secCard && res.section_total !== undefined) {
+        const stEl = secCard.querySelector('.meas-section-total');
+        if (stEl) stEl.textContent = formatINR(res.section_total);
+      }
+    }
+
+    // Update Sariya row & totals
+    if (tr.classList.contains('steel-row') && res.row) {
+      const clEl = tr.querySelector('.steel-total-cl');
+      if (clEl) clEl.textContent = formatINR(res.row.total_cutting_length);
+      Object.entries(res.row.weights || {}).forEach(([dia, w]) => {
+        const wEl = tr.querySelector(`.steel-w-${dia}`);
+        if (wEl) wEl.textContent = w ? formatINR(w) : '';
+      });
+      const secCard = tr.closest('.steel-section-card');
+      if (secCard) {
+        Object.entries(res.section_weights || {}).forEach(([dia, w]) => {
+          const el = secCard.querySelector(`.sec-w-${dia}`);
+          if (el) el.textContent = formatINR(w);
+        });
+        const totEl = secCard.querySelector('.sec-total-weight');
+        if (totEl) totEl.textContent = formatINR(res.section_total) + ' kg';
+      }
+      Object.entries(res.bill_weights || {}).forEach(([dia, w]) => {
+        const el = document.getElementById(`bill-w-${dia}`);
+        if (el) el.textContent = formatINR(w);
+      });
+    }
+
+    // Update Site Quotation row rate
+    if (tr.classList.contains('quotation-row') && res.item) {
+      const rateInput = tr.querySelector('[data-field="rate"]');
+      if (rateInput && document.activeElement !== rateInput && res.item.rate !== undefined) {
+        rateInput.value = parseFloat(res.item.rate);
+      }
+    }
+  }
+
+  async function saveInlineRow(tr, silent) {
+    const url = tr.getAttribute('data-update-url');
+    if (!url) return false;
+    const payload = collectRowPayload(tr);
+    try {
+      const res = await postJson(url, payload);
+      delete tr.dataset.dirty;
+      applyRowSaveResponse(tr, res);
+      if (!silent) flashSave('Saved ✓');
+      return true;
+    } catch (err) {
+      if (!silent) flashSave('Save failed!');
+      return false;
+    }
+  }
+
   // Inline row auto-save for Abstract, Measurement, Sariya
   document.addEventListener('change', async (e) => {
     const input = e.target;
@@ -187,72 +267,8 @@
       toggleAbstractSourceInputs(tr, input.value);
     }
 
-    const url = tr.getAttribute('data-update-url');
-    const payload = collectRowPayload(tr);
-
-    try {
-      const res = await postJson(url, payload);
-      flashSave('Saved ✓');
-      updateSummaryKPIs(res.summary);
-
-      // Update Abstract row values
-      if (tr.classList.contains('abstract-row') && res.item) {
-        const qtyDisplay = tr.querySelector('.abs-qty-display');
-        const manualInput = tr.querySelector('[data-field="manual_quantity"]');
-        if (qtyDisplay) qtyDisplay.textContent = formatINR(res.item.quantity);
-        if (manualInput && tr.querySelector('[data-field="source_type"]').value === 'MANUAL') {
-          manualInput.value = parseFloat(res.item.quantity);
-        }
-        const amtEl = tr.querySelector('.abs-amount');
-        if (amtEl) amtEl.textContent = '₹ ' + formatINR(res.item.amount);
-      }
-
-      // Update Measurement row & section total
-      if (tr.classList.contains('measurement-row') && res.row) {
-        const qEl = tr.querySelector('.meas-qty');
-        const qVal = parseFloat(res.row.quantity || '0');
-        if (qEl) qEl.textContent = formatINR(res.row.quantity);
-        tr.classList.toggle('deduction-row', qVal < 0);
-        const secCard = tr.closest('.measurement-section-card');
-        if (secCard && res.section_total !== undefined) {
-          const stEl = secCard.querySelector('.meas-section-total');
-          if (stEl) stEl.textContent = formatINR(res.section_total);
-        }
-      }
-
-      // Update Sariya row & totals
-      if (tr.classList.contains('steel-row') && res.row) {
-        const clEl = tr.querySelector('.steel-total-cl');
-        if (clEl) clEl.textContent = formatINR(res.row.total_cutting_length);
-        Object.entries(res.row.weights || {}).forEach(([dia, w]) => {
-          const wEl = tr.querySelector(`.steel-w-${dia}`);
-          if (wEl) wEl.textContent = w ? formatINR(w) : '';
-        });
-        const secCard = tr.closest('.steel-section-card');
-        if (secCard) {
-          Object.entries(res.section_weights || {}).forEach(([dia, w]) => {
-            const el = secCard.querySelector(`.sec-w-${dia}`);
-            if (el) el.textContent = formatINR(w);
-          });
-          const totEl = secCard.querySelector('.sec-total-weight');
-          if (totEl) totEl.textContent = formatINR(res.section_total) + ' kg';
-        }
-        Object.entries(res.bill_weights || {}).forEach(([dia, w]) => {
-          const el = document.getElementById(`bill-w-${dia}`);
-          if (el) el.textContent = formatINR(w);
-        });
-      }
-
-      // Update Site Quotation row rate
-      if (tr.classList.contains('quotation-row') && res.item) {
-        const rateInput = tr.querySelector('[data-field="rate"]');
-        if (rateInput && res.item.rate !== undefined) {
-          rateInput.value = parseFloat(res.item.rate);
-        }
-      }
-    } catch (err) {
-      flashSave('Save failed!');
-    }
+    await saveInlineRow(tr, false);
+    if (typeof syncBillLocalBackup === 'function') syncBillLocalBackup();
   });
 
   // Live preview of calc_nos in "Add Steel Row" bars
@@ -471,4 +487,177 @@
       delete secCard.dataset.addingRow;
     }
   });
+
+  // Periodic Auto-Save (every 2 minutes) + Local Browser Backup for Bill Workspace
+  const workspace = document.getElementById('bill-workspace');
+  let syncBillLocalBackup = null;
+
+  if (workspace) {
+    const billId = workspace.getAttribute('data-bill-id');
+    const activeTab = workspace.getAttribute('data-active-tab') || 'abstract';
+    const backupKey = `mallick_bill_backup_${billId}_${activeTab}`;
+    const AUTOSAVE_INTERVAL_MS = 120000; // 2 minutes
+    const statusEl = document.getElementById('autosave-status');
+    const saveNowBtn = document.getElementById('btn-save-now');
+    const restoreBanner = document.getElementById('autosave-restore-banner');
+    const restoreText = document.getElementById('autosave-restore-text');
+    const restoreBtn = document.getElementById('autosave-restore-btn');
+    const dismissBtn = document.getElementById('autosave-dismiss-btn');
+
+    function formatClock(ts) {
+      return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function collectAddBarDrafts() {
+      const drafts = [];
+      document.querySelectorAll('form.inline-add-bar').forEach((form) => {
+        const action = form.getAttribute('action');
+        if (!action) return;
+        const fields = {};
+        let hasTyped = false;
+        form.querySelectorAll('input[name], select[name]').forEach((el) => {
+          if (el.name === 'csrfmiddlewaretoken') return;
+          fields[el.name] = el.value;
+          const isDefaultNos = (el.name === 'nos_1' || el.name === 'nos_2') && el.value === '1';
+          if (el.tagName === 'INPUT' && el.value.trim() !== '' && !isDefaultNos) {
+            hasTyped = true;
+          }
+        });
+        if (hasTyped) {
+          drafts.push({ action, fields });
+        }
+      });
+      return drafts;
+    }
+
+    syncBillLocalBackup = function () {
+      try {
+        const dirtyRows = [];
+        document.querySelectorAll('tr[data-update-url][data-dirty="1"]').forEach((tr) => {
+          dirtyRows.push({
+            url: tr.getAttribute('data-update-url'),
+            fields: collectRowPayload(tr),
+          });
+        });
+        const addBars = collectAddBarDrafts();
+        const hasPendingChanges = dirtyRows.length > 0 || addBars.length > 0;
+        const now = Date.now();
+        localStorage.setItem(
+          backupKey,
+          JSON.stringify({
+            savedAt: now,
+            hasPendingChanges,
+            dirtyRows,
+            addBars,
+          })
+        );
+        return now;
+      } catch (e) {
+        return Date.now();
+      }
+    };
+
+    document.addEventListener('input', (e) => {
+      const tr = e.target.closest('tr[data-update-url]');
+      if (tr && e.target.matches('[data-field]')) {
+        tr.dataset.dirty = '1';
+      }
+      if (tr || e.target.closest('form.inline-add-bar')) {
+        syncBillLocalBackup();
+      }
+    });
+
+    async function runAutoSaveBackup(manual) {
+      const dirtyTrs = Array.from(document.querySelectorAll('tr[data-update-url][data-dirty="1"]'));
+      let allOk = true;
+      for (const tr of dirtyTrs) {
+        const ok = await saveInlineRow(tr, !manual);
+        if (!ok) allOk = false;
+      }
+      const ts = syncBillLocalBackup();
+      if (statusEl) {
+        statusEl.textContent = (allOk ? 'Auto-saved • ' : 'Backup local only • ') + formatClock(ts);
+      }
+      if (manual) {
+        flashSave(allOk ? 'Backup saved ✓' : 'Saved to browser backup');
+      }
+    }
+
+    setInterval(() => {
+      runAutoSaveBackup(false);
+    }, AUTOSAVE_INTERVAL_MS);
+
+    if (saveNowBtn) {
+      saveNowBtn.addEventListener('click', () => runAutoSaveBackup(true));
+    }
+
+    window.addEventListener('beforeunload', () => {
+      syncBillLocalBackup();
+      const dirtyTrs = document.querySelectorAll('tr[data-update-url][data-dirty="1"]');
+      dirtyTrs.forEach((tr) => {
+        const url = tr.getAttribute('data-update-url');
+        if (!url) return;
+        try {
+          fetch(url, {
+            method: 'POST',
+            keepalive: true,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRFToken': getCsrfToken(),
+              'X-Requested-With': 'XMLHttpRequest',
+              'Accept': 'application/json',
+            },
+            body: JSON.stringify(collectRowPayload(tr)),
+          });
+        } catch (e) {}
+      });
+    });
+
+    // Check for unsaved local backup from a previous crash/disconnect
+    try {
+      const raw = localStorage.getItem(backupKey);
+      if (raw) {
+        const backup = JSON.parse(raw);
+        if (backup && backup.hasPendingChanges && ((backup.dirtyRows || []).length > 0 || (backup.addBars || []).length > 0)) {
+          if (restoreText) {
+            restoreText.textContent = 'Unsaved backup found from ' + formatClock(backup.savedAt || Date.now()) + '.';
+          }
+          if (restoreBanner) restoreBanner.style.display = 'flex';
+          if (restoreBtn) {
+            restoreBtn.addEventListener('click', async () => {
+              for (const rowSnap of backup.dirtyRows || []) {
+                const tr = document.querySelector(`tr[data-update-url="${rowSnap.url}"]`);
+                if (!tr) continue;
+                Object.entries(rowSnap.fields || {}).forEach(([field, val]) => {
+                  const el = tr.querySelector(`[data-field="${field}"]`);
+                  if (!el) return;
+                  if (el.type === 'checkbox') el.checked = Boolean(val);
+                  else el.value = val;
+                });
+                tr.dataset.dirty = '1';
+                await saveInlineRow(tr, true);
+              }
+              (backup.addBars || []).forEach((barSnap) => {
+                const form = document.querySelector(`form.inline-add-bar[action="${barSnap.action}"]`);
+                if (!form) return;
+                Object.entries(barSnap.fields || {}).forEach(([name, val]) => {
+                  const el = form.elements.namedItem(name);
+                  if (el) el.value = val;
+                });
+              });
+              syncBillLocalBackup();
+              if (restoreBanner) restoreBanner.style.display = 'none';
+              flashSave('Backup restored ✓');
+            });
+          }
+          if (dismissBtn) {
+            dismissBtn.addEventListener('click', () => {
+              localStorage.removeItem(backupKey);
+              if (restoreBanner) restoreBanner.style.display = 'none';
+            });
+          }
+        }
+      }
+    } catch (e) {}
+  }
 })();

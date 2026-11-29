@@ -1,0 +1,100 @@
+{% extends "billing/base.html" %}
+
+{% block title %}Database Backup — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="card" style="max-width: 980px; margin: 0 auto;">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">Database Backup &amp; Local Export</h2>
+      <span class="text-muted" style="font-size: 12px;">
+        Engine: <strong>{{ db_engine }}</strong>{% if sqlite_size_kb %} • Size: <strong>{{ sqlite_size_kb }} KB</strong>{% endif %} • Total records: <strong>{{ total_records }}</strong>
+      </span>
+    </div>
+    <div class="flex-row">
+      <a href="{% url 'billing:database_backup_bundle' %}" class="btn btn-primary btn-sm">⬇ One-Click Backup (.zip)</a>
+      <a href="{% url 'billing:dashboard' %}" class="btn btn-sm">Back to Work Sites</a>
+    </div>
+  </div>
+
+  <div class="card-body">
+    <div class="card" style="margin: 0 0 18px; border-top: 4px solid var(--primary); background: #eff6ff;">
+      <div class="card-body" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;">
+        <div style="flex: 1; min-width: 260px;">
+          <h3 style="margin: 0 0 5px; font-size: 16px;">One-Click Complete Backup Bundle (.zip) — Works on Vercel + Neon</h3>
+          <p class="text-muted" style="font-size: 12.5px; margin: 0;">
+            Downloads a single <code>.zip</code> archive straight to your device containing both <code>mallick_backup.json</code> (for 1-click in-app restore) and <code>mallick_database.sql</code> (ready for Neon SQL Editor / <code>psql</code>), with no server CLI tools required.
+          </p>
+        </div>
+        <a href="{% url 'billing:database_backup_bundle' %}" class="btn btn-primary">⬇ Download Backup Bundle (.zip)</a>
+      </div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 22px;">
+      <div class="card" style="margin: 0; border-top: 3px solid var(--primary);">
+        <div class="card-body">
+          <h3 style="margin: 0 0 6px; font-size: 15px;">Portable JSON Backup (.json)</h3>
+          <p class="text-muted" style="font-size: 12.5px; margin: 0 0 14px;">
+            Exports all Work Sites, Bills, Measurements, Sariya, Quotations, Rate List, Payments, Website content, and Users into a portable <code>.json</code> file.
+          </p>
+          <a href="{% url 'billing:database_backup_json' %}" class="btn btn-primary btn-sm">Download Full Backup (.json)</a>
+        </div>
+      </div>
+
+      <div class="card" style="margin: 0; border-top: 3px solid var(--accent);">
+        <div class="card-body">
+          <h3 style="margin: 0 0 6px; font-size: 15px;">Neon / PostgreSQL SQL Dump (.sql)</h3>
+          <p class="text-muted" style="font-size: 12.5px; margin: 0 0 14px;">
+            Pure-Python SQL dump (<code>DELETE</code> + <code>INSERT</code> + sequence reset) that runs directly in Neon SQL Editor or <code>psql</code> on Vercel &amp; local setups.
+          </p>
+          <a href="{% url 'billing:database_backup_sql' %}" class="btn btn-accent btn-sm">Download SQL Dump (.sql)</a>
+        </div>
+      </div>
+
+      <div class="card" style="margin: 0; border-top: 3px solid var(--success);">
+        <div class="card-body">
+          <h3 style="margin: 0 0 6px; font-size: 15px;">Raw SQLite File Copy (.sqlite3)</h3>
+          <p class="text-muted" style="font-size: 12.5px; margin: 0 0 14px;">
+            Creates a live snapshot of the local SQLite database file (<code>.sqlite3</code>) and downloads it to your local machine.
+          </p>
+          {% if is_sqlite %}
+            <a href="{% url 'billing:database_backup_sqlite' %}" class="btn btn-success btn-sm">Download SQLite Copy (.sqlite3)</a>
+          {% else %}
+            <span class="pill">Local SQLite only — use .zip / .sql / .json on Neon</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 22px;">
+      <div class="card-header">
+        <h3 class="card-title" style="font-size: 14px;">Current Database Records</h3>
+      </div>
+      <div class="card-body" style="padding: 12px 16px;">
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px;">
+          {% for label, count in stats %}
+            <div style="background: var(--surface-alt); border: 1px solid var(--border-light); border-radius: 6px; padding: 8px 10px;">
+              <div style="font-size: 11px; color: var(--text-muted); font-weight: 600;">{{ label }}</div>
+              <div style="font-size: 17px; font-weight: 800; color: var(--navy);">{{ count }}</div>
+            </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin: 0; border-top: 3px solid var(--accent);">
+      <div class="card-body">
+        <h3 style="margin: 0 0 6px; font-size: 15px;">Restore from Backup (.json or .zip)</h3>
+        <p class="text-muted" style="font-size: 12.5px; margin: 0 0 12px;">
+          Upload a previously downloaded <code>mallick_backup_bundle_*.zip</code> or <code>mallick_backup_*.json</code> file to restore all billing data (automatically resets Neon PostgreSQL ID sequences). Download a fresh backup first before restoring.
+        </p>
+        <form method="post" action="{% url 'billing:database_backup_restore' %}" enctype="multipart/form-data" class="flex-row" onsubmit="return confirm('Restore database from this backup? Existing billing records will be replaced by the backup contents.');">
+          {% csrf_token %}
+          <input type="file" name="backup_file" accept=".json,.zip,application/json,application/zip" required>
+          <button type="submit" class="btn btn-accent btn-sm">Restore Backup</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

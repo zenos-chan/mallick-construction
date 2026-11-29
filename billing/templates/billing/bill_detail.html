@@ -14,13 +14,14 @@
   <span>{{ bill.bill_number }}</span>
 </div>
 
-<div class="card">
+<div class="card" id="bill-workspace" data-bill-id="{{ bill.id }}" data-active-tab="{{ active_tab }}">
   <div class="card-body" style="padding: 16px 20px;">
     <div class="flex-row justify-between">
       <div>
         <div class="flex-row" style="gap: 8px; margin-bottom: 4px;">
           <span class="pill">{{ bill.bill_number }}</span>
           <span class="pill pill-link">{{ bill.bill_date|date:"d-m-Y" }}</span>
+          <span class="pill" id="autosave-status" title="Auto-saves unsaved changes every 2 minutes and keeps a browser backup">Auto-save (2m) • Ready</span>
           <span class="text-muted" style="font-size: 12px;">{{ bill.contractor_name }}</span>
         </div>
         <h1 style="margin: 0; font-size: 20px;">
@@ -31,6 +32,7 @@
         </div>
       </div>
       <div class="flex-row">
+        <button type="button" id="btn-save-now" class="btn btn-sm" title="Save all changes and refresh local backup now">Save Backup</button>
         <a href="{% url 'billing:bill_edit' bill.id %}" class="btn btn-sm">Edit Header / GST</a>
         <form method="post" action="{% url 'billing:bill_duplicate' bill.id %}" style="margin: 0;">
           {% csrf_token %}
@@ -40,6 +42,14 @@
         <a href="{% url 'billing:bill_export_excel' bill.id %}" class="btn btn-success btn-sm">Download .xlsx</a>
       </div>
     </div>
+  </div>
+</div>
+
+<div id="autosave-restore-banner" class="alert alert-info" style="display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;">
+  <span id="autosave-restore-text">Unsaved local backup found from an earlier session.</span>
+  <div class="flex-row" style="gap: 6px;">
+    <button type="button" id="autosave-restore-btn" class="btn btn-primary btn-xs">Restore Unsaved Edits</button>
+    <button type="button" id="autosave-dismiss-btn" class="btn btn-xs">Dismiss</button>
   </div>
 </div>
 

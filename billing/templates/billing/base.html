@@ -15,13 +15,14 @@
       <span class="brand-badge">MC</span>
       <span>
         MALLICK CONSTRUCTION
-        <span class="brand-sub">Engineer &amp; Contractor • R.A. Billing System</span>
+        <span class="brand-sub">Contractor • R.A. Billing System</span>
       </span>
     </a>
     <nav class="nav-links" aria-label="Primary Navigation">
       {% if user.is_authenticated %}
         {% with url_name=request.resolver_match.url_name %}
         <a href="{% url 'billing:dashboard' %}" class="nav-link {% if url_name == 'dashboard' or url_name == 'work_site_detail' %}active{% endif %}">Work Sites</a>
+        <a href="{% url 'billing:individual_payments' %}" class="nav-link {% if url_name == 'individual_payments' or url_name == 'individual_payment_edit' %}active{% endif %}">Payments</a>
 
         <div class="nav-dropdown">
           <button type="button" class="nav-link nav-dropdown-toggle {% if url_name == 'all_bills' or url_name == 'bill_detail' or url_name == 'bill_edit' or url_name == 'quotation_list' or url_name == 'quotation_detail' or url_name == 'quotation_edit' or url_name == 'rate_list_manager' %}active{% endif %}" aria-expanded="false" aria-haspopup="true">
@@ -60,6 +61,7 @@
             <a href="{% url 'billing:bill_create' %}" class="nav-dropdown-item" role="menuitem">+ New Bill</a>
             <a href="{% url 'billing:quotation_create' %}" class="nav-dropdown-item" role="menuitem">+ New Quotation</a>
             <a href="{% url 'billing:work_site_create' %}" class="nav-dropdown-item" role="menuitem">+ New Work Site</a>
+            <a href="{% url 'billing:individual_payments' %}#add-payment" class="nav-dropdown-item" role="menuitem">+ New Payment</a>
           </div>
         </div>
 
@@ -73,6 +75,8 @@
             <div class="nav-dropdown-label">Account</div>
             {% if user.is_staff %}
               <a href="{% url 'billing:user_list' %}" class="nav-dropdown-item {% if url_name == 'user_list' %}active{% endif %}" role="menuitem">Users</a>
+              <a href="{% url 'billing:database_backup' %}" class="nav-dropdown-item {% if url_name == 'database_backup' %}active{% endif %}" role="menuitem">Database Backup</a>
+              <a href="{% url 'billing:database_backup_bundle' %}" class="nav-dropdown-item" role="menuitem">⬇ Quick Backup (.zip)</a>
             {% endif %}
             <a href="{% url 'password_change' %}" class="nav-dropdown-item" role="menuitem">Change Password</a>
             <div class="nav-dropdown-divider"></div>
@@ -102,7 +106,7 @@
   </main>
 
   <div id="save-indicator" class="save-indicator">Saved ✓</div>
-  <script src="{% static 'billing/bill_editor.js' %}?v=20261128-nav"></script>
+  <script src="{% static 'billing/bill_editor.js' %}?v=20261128-autosave"></script>
   {% block extra_js %}{% endblock %}
 </body>
 </html>
