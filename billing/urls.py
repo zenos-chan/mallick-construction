@@ -87,7 +87,9 @@ urlpatterns = [
     path('measurement-rows/<int:row_id>/delete/', views.measurement_row_delete, name='measurement_row_delete'),
     # Sariya (Steel) APIs / Actions
     path('bills/<int:bill_id>/sariya/sections/add/', views.steel_section_add, name='steel_section_add'),
+    path('bills/<int:bill_id>/sariya/sections/paste/', views.steel_section_paste, name='steel_section_paste'),
     path('steel-sections/<int:section_id>/update/', views.steel_section_update, name='steel_section_update'),
+    path('steel-sections/<int:section_id>/copy/', views.steel_section_copy, name='steel_section_copy'),
     path('steel-sections/<int:section_id>/delete/', views.steel_section_delete, name='steel_section_delete'),
     path('steel-sections/<int:section_id>/send-to-abstract/', views.steel_section_send_to_abstract, name='steel_section_send_to_abstract'),
     path('steel-sections/<int:section_id>/rows/add/', views.steel_row_add, name='steel_row_add'),

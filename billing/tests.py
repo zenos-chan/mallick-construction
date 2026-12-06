@@ -916,6 +916,163 @@ class SiteQuotationTests(TestCase):
         self.assertEqual(pasted_other.title, 'Ground Slab')
         self.assertEqual(pasted_other.total_quantity, Decimal('180'))
 
+    def test_steel_section_copy_and_paste(self):
+        import datetime
+
+        bill1 = Bill.objects.create(
+            client_name='Client A',
+            building_name='Tower 1',
+            bill_number='R.A Bill No.1',
+            bill_date=datetime.date(2026, 11, 28),
+        )
+        bill2 = Bill.objects.create(
+            client_name='Client B',
+            building_name='Tower 2',
+            bill_number='R.A Bill No.1',
+            bill_date=datetime.date(2026, 11, 28),
+        )
+        sec = SteelSection.objects.create(bill=bill1, serial_no=1, title='Slab Steel 1', order=1)
+        SteelRow.objects.create(
+            section=sec,
+            serial_no='',
+            description='Footing Zone',
+            is_header=True,
+            order=1,
+        )
+        SteelRow.objects.create(
+            section=sec,
+            serial_no='1',
+            description='Main Bar',
+            diameter=10,
+            calc_nos='2x5',
+            shape='L',
+            no_of_bars=Decimal('10'),
+            cutting_length=Decimal('5'),
+            order=2,
+        )
+        expected_weight = sec.total_weight
+        self.assertEqual(expected_weight, Decimal('31.00'))
+
+        # Paste before copy creates nothing
+        empty_paste = self.client.post(reverse('billing:steel_section_paste', args=[bill1.id]))
+        self.assertEqual(empty_paste.status_code, 302)
+        self.assertEqual(bill1.steel_sections.count(), 1)
+
+        # Copy section
+        copy_resp = self.client.post(reverse('billing:steel_section_copy', args=[sec.id]))
+        self.assertEqual(copy_resp.status_code, 302)
+        self.assertEqual(copy_resp.url, f"{reverse('billing:bill_detail', args=[bill1.id])}?tab=sariya")
+
+        # Copy Section and Paste Section buttons appear on Sariya tab
+        tab_resp = self.client.get(reverse('billing:bill_detail', args=[bill1.id]) + '?tab=sariya')
+        self.assertContains(tab_resp, 'Copy Section')
+        self.assertContains(tab_resp, 'Paste Section (Slab Steel 1)')
+
+        # Paste into same bill -> appends (Copy), increments serial_no, duplicates all rows
+        paste_same = self.client.post(reverse('billing:steel_section_paste', args=[bill1.id]))
+        self.assertEqual(paste_same.status_code, 302)
+        self.assertEqual(paste_same.url, f"{reverse('billing:bill_detail', args=[bill1.id])}?tab=sariya")
+        self.assertEqual(bill1.steel_sections.count(), 2)
+        pasted_same = bill1.steel_sections.order_by('id').last()
+        self.assertEqual(pasted_same.title, 'Slab Steel 1 (Copy)')
+        self.assertEqual(pasted_same.serial_no, 2)
+        self.assertEqual(pasted_same.rows.count(), 2)
+        pasted_header, pasted_item = list(pasted_same.rows.order_by('order', 'id'))
+        self.assertTrue(pasted_header.is_header)
+        self.assertEqual(pasted_header.description, 'Footing Zone')
+        self.assertFalse(pasted_item.is_header)
+        self.assertEqual(pasted_item.calc_nos, '2x5')
+        self.assertEqual(pasted_item.shape, 'L')
+        self.assertEqual(pasted_item.diameter, 10)
+        self.assertEqual(pasted_item.no_of_bars, Decimal('10'))
+        self.assertEqual(pasted_item.cutting_length, Decimal('5'))
+        self.assertEqual(pasted_same.total_weight, expected_weight)
+
+        # Paste again into same bill -> appends (Copy 2)
+        self.client.post(reverse('billing:steel_section_paste', args=[bill1.id]))
+        self.assertEqual(bill1.steel_sections.count(), 3)
+        self.assertEqual(bill1.steel_sections.order_by('id').last().title, 'Slab Steel 1 (Copy 2)')
+
+        # Paste into another bill -> keeps original title and duplicates all rows
+        paste_other = self.client.post(reverse('billing:steel_section_paste', args=[bill2.id]))
+        self.assertEqual(paste_other.status_code, 302)
+        self.assertEqual(bill2.steel_sections.count(), 1)
+        pasted_other = bill2.steel_sections.first()
+        self.assertEqual(pasted_other.title, 'Slab Steel 1')
+        self.assertEqual(pasted_other.total_weight, expected_weight)
+
+    def test_section_delete_auto_renumbers_measurement_and_sariya(self):
+        import datetime
+
+        bill = Bill.objects.create(
+            client_name='Renumber Client',
+            building_name='Tower R',
+            bill_number='R.A Bill No.1',
+            bill_date=datetime.date(2026, 12, 1),
+        )
+        m1 = MeasurementSection.objects.create(bill=bill, serial_no=1, title='Excavation', order=1)
+        m2 = MeasurementSection.objects.create(bill=bill, serial_no=2, title='PCC', order=2)
+        m3 = MeasurementSection.objects.create(bill=bill, serial_no=3, title='RCC', order=3)
+
+        s1 = SteelSection.objects.create(bill=bill, serial_no=1, title='Footing Steel', order=1)
+        s2 = SteelSection.objects.create(bill=bill, serial_no=2, title='Column Steel', order=2)
+        s3 = SteelSection.objects.create(bill=bill, serial_no=3, title='Slab Steel', order=3)
+
+        # Delete first measurement section -> remaining m2, m3 become 1, 2
+        del_m1 = self.client.post(reverse('billing:measurement_section_delete', args=[m1.id]))
+        self.assertEqual(del_m1.status_code, 302)
+        m2.refresh_from_db()
+        m3.refresh_from_db()
+        self.assertEqual((m2.serial_no, m2.order), (1, 1))
+        self.assertEqual((m3.serial_no, m3.order), (2, 2))
+
+        meas_tab = self.client.get(reverse('billing:bill_detail', args=[bill.id]) + '?tab=measurement')
+        self.assertContains(meas_tab, '<span class="pill">Section 1</span>', html=True)
+        self.assertContains(meas_tab, '<span class="pill">Section 2</span>', html=True)
+        self.assertNotContains(meas_tab, '<span class="pill">Section 3</span>', html=True)
+
+        meas_print = self.client.get(reverse('billing:bill_print', args=[bill.id]) + '?sheets=measurement')
+        self.assertContains(meas_print, '<td class="center">1</td>', html=True)
+        self.assertContains(meas_print, '<td class="center">2</td>', html=True)
+        self.assertNotContains(meas_print, '<td class="center">3</td>', html=True)
+
+        # Adding a new measurement section after delete continues at 3
+        self.client.post(reverse('billing:measurement_section_add', args=[bill.id]), {'title': 'Brickwork'})
+        m4 = bill.measurement_sections.get(title='Brickwork')
+        self.assertEqual((m4.serial_no, m4.order), (3, 3))
+
+        # Delete first steel section -> remaining s2, s3 become 1, 2
+        del_s1 = self.client.post(reverse('billing:steel_section_delete', args=[s1.id]))
+        self.assertEqual(del_s1.status_code, 302)
+        s2.refresh_from_db()
+        s3.refresh_from_db()
+        self.assertEqual((s2.serial_no, s2.order), (1, 1))
+        self.assertEqual((s3.serial_no, s3.order), (2, 2))
+
+        sariya_tab = self.client.get(reverse('billing:bill_detail', args=[bill.id]) + '?tab=sariya')
+        self.assertContains(sariya_tab, '<span class="pill pill-steel">Section 1</span>', html=True)
+        self.assertContains(sariya_tab, '<span class="pill pill-steel">Section 2</span>', html=True)
+        self.assertNotContains(sariya_tab, '<span class="pill pill-steel">Section 3</span>', html=True)
+
+        sariya_print = self.client.get(reverse('billing:bill_print', args=[bill.id]) + '?sheets=sariya')
+        self.assertContains(sariya_print, '<td class="center">1</td>', html=True)
+        self.assertContains(sariya_print, '<td class="center">2</td>', html=True)
+        self.assertNotContains(sariya_print, '<td class="center">3</td>', html=True)
+
+        # Adding a new steel section after delete continues at 3
+        self.client.post(reverse('billing:steel_section_add', args=[bill.id]), {'title': 'Beam Steel'})
+        s4 = bill.steel_sections.get(title='Beam Steel')
+        self.assertEqual((s4.serial_no, s4.order), (3, 3))
+
+        # Legacy gapped section serials also auto-heal on print/detail
+        SteelSection.objects.filter(id=s2.id).update(serial_no=4, order=4)
+        SteelSection.objects.filter(id=s3.id).update(serial_no=9, order=9)
+        self.client.get(reverse('billing:bill_print', args=[bill.id]) + '?sheets=sariya')
+        self.assertEqual(
+            list(bill.steel_sections.values_list('title', 'serial_no')),
+            [('Beam Steel', 1), ('Column Steel', 2), ('Slab Steel', 3)],
+        )
+
     def test_admin_navbar_dropdowns_render(self):
         resp = self.client.get(reverse('billing:dashboard'))
         self.assertEqual(resp.status_code, 200)

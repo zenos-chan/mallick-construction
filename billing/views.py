@@ -799,6 +799,8 @@ def bill_detail(request, bill_id):
     blocked = _require_site_access(request, bill.work_site)
     if blocked:
         return blocked
+    _renumber_sections(bill.measurement_sections, use_prefetched=True)
+    _renumber_sections(bill.steel_sections, use_prefetched=True)
     active_tab = request.GET.get('tab', 'abstract')
     if active_tab not in ('abstract', 'measurement', 'sariya'):
         active_tab = 'abstract'
@@ -812,6 +814,7 @@ def bill_detail(request, bill_id):
             'steel_diameters': STEEL_DIAMETERS,
             'source_choices': AbstractItem.SOURCE_CHOICES,
             'copied_measurement_section': request.session.get('copied_measurement_section'),
+            'copied_steel_section': request.session.get('copied_steel_section'),
         },
     )
 
@@ -829,6 +832,8 @@ def bill_export_excel(request, bill_id):
     blocked = _require_site_access(request, bill.work_site)
     if blocked:
         return blocked
+    _renumber_sections(bill.measurement_sections, use_prefetched=True)
+    _renumber_sections(bill.steel_sections, use_prefetched=True)
     wb = export_bill_to_workbook(bill, paper_size=request.GET.get('paper', 'a4'))
     buf = io.BytesIO()
     wb.save(buf)
@@ -856,6 +861,8 @@ def bill_print(request, bill_id):
     blocked = _require_site_access(request, bill.work_site)
     if blocked:
         return blocked
+    _renumber_sections(bill.measurement_sections, use_prefetched=True)
+    _renumber_sections(bill.steel_sections, use_prefetched=True)
     sheets = request.GET.get('sheets', 'all')
     if sheets not in ('all', 'abstract', 'measurement', 'sariya'):
         sheets = 'all'
@@ -1063,13 +1070,13 @@ def measurement_section_add(request, bill_id):
     if blocked:
         return blocked
     data = _payload(request)
-    next_num = (bill.measurement_sections.count() or 0) + 1
-    title = (data.get('title') or f'Section {next_num}').strip()
+    next_serial, next_order = _next_section_position(bill.measurement_sections)
+    title = (data.get('title') or f'Section {next_serial}').strip()
     sec = MeasurementSection.objects.create(
         bill=bill,
-        serial_no=int(data.get('serial_no') or next_num),
+        serial_no=int(data.get('serial_no') or next_serial),
         title=title,
-        order=next_num,
+        order=next_order,
     )
     MeasurementRow.objects.create(
         section=sec,
@@ -1100,6 +1107,40 @@ def measurement_section_update(request, section_id):
     if _is_ajax(request):
         return JsonResponse({'ok': True, 'title': sec.title})
     return redirect(f"{reverse('billing:bill_detail', args=[sec.bill_id])}?tab=measurement")
+
+
+def _unique_section_title(existing_titles: set[str], base_title: str) -> str:
+    """Return a unique section title by appending (Copy) / (Copy N) if needed."""
+    title = (base_title or 'Copied Section').strip()
+    if title not in existing_titles:
+        return title
+    candidate = f'{title} (Copy)'
+    idx = 2
+    while candidate in existing_titles:
+        candidate = f'{title} (Copy {idx})'
+        idx += 1
+    return candidate
+
+
+def _next_section_position(sections_qs) -> tuple[int, int]:
+    """Return the next (serial_no, order) tuple for appending a section."""
+    last_sec = sections_qs.order_by('-order', '-serial_no', '-id').first()
+    if not last_sec:
+        return 1, 1
+    return last_sec.serial_no + 1, last_sec.order + 1
+
+
+def _renumber_sections(sections_qs, *, use_prefetched: bool = False) -> None:
+    """Ensure sections have contiguous 1-based serial_no and order."""
+    sections = list(sections_qs.all()) if use_prefetched else list(sections_qs.order_by('order', 'serial_no', 'id'))
+    changed = []
+    for idx, sec in enumerate(sections, start=1):
+        if sec.serial_no != idx or sec.order != idx:
+            sec.serial_no = idx
+            sec.order = idx
+            changed.append(sec)
+    if changed:
+        sections_qs.model.objects.bulk_update(changed, ['serial_no', 'order'])
 
 
 @billing_login_required
@@ -1147,19 +1188,9 @@ def measurement_section_paste(request, bill_id):
         messages.warning(request, 'No measurement section copied yet. Click "Copy Section" on any section first.')
         return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=measurement")
 
-    base_title = (copied.get('title') or 'Copied Section').strip()
     existing_titles = set(bill.measurement_sections.values_list('title', flat=True))
-    title = base_title
-    if title in existing_titles:
-        title = f'{base_title} (Copy)'
-        idx = 2
-        while title in existing_titles:
-            title = f'{base_title} (Copy {idx})'
-            idx += 1
-
-    last_sec = bill.measurement_sections.order_by('-order', '-serial_no', '-id').first()
-    next_serial = (last_sec.serial_no + 1) if last_sec else 1
-    next_order = (last_sec.order + 1) if last_sec else 1
+    title = _unique_section_title(existing_titles, copied.get('title') or 'Copied Section')
+    next_serial, next_order = _next_section_position(bill.measurement_sections)
 
     rows_data = copied.get('rows', [])
     with transaction.atomic():
@@ -1198,8 +1229,11 @@ def measurement_section_delete(request, section_id):
     blocked = _require_site_access(request, sec.bill.work_site)
     if blocked:
         return blocked
-    bill_id = sec.bill_id
-    sec.delete()
+    bill = sec.bill
+    bill_id = bill.id
+    with transaction.atomic():
+        sec.delete()
+        _renumber_sections(bill.measurement_sections)
     return redirect(f"{reverse('billing:bill_detail', args=[bill_id])}?tab=measurement")
 
 
@@ -1350,13 +1384,13 @@ def steel_section_add(request, bill_id):
     if blocked:
         return blocked
     data = _payload(request)
-    next_num = (bill.steel_sections.count() or 0) + 1
-    title = (data.get('title') or f'Steel Section {next_num}').strip()
+    next_serial, next_order = _next_section_position(bill.steel_sections)
+    title = (data.get('title') or f'Steel Section {next_serial}').strip()
     sec = SteelSection.objects.create(
         bill=bill,
-        serial_no=int(data.get('serial_no') or next_num),
+        serial_no=int(data.get('serial_no') or next_serial),
         title=title,
-        order=next_num,
+        order=next_order,
     )
     SteelRow.objects.create(
         section=sec,
@@ -1392,13 +1426,97 @@ def steel_section_update(request, section_id):
 
 @billing_login_required
 @require_POST
+def steel_section_copy(request, section_id):
+    sec = get_object_or_404(SteelSection.objects.prefetch_related('rows'), id=section_id)
+    blocked = _require_site_access(request, sec.bill.work_site)
+    if blocked:
+        return blocked
+    rows_data = [
+        {
+            'serial_no': row.serial_no,
+            'description': row.description,
+            'diameter': row.diameter,
+            'calc_nos': row.calc_nos,
+            'shape': row.shape,
+            'no_of_bars': str(row.no_of_bars) if row.no_of_bars is not None else '0',
+            'cutting_length': str(row.cutting_length) if row.cutting_length is not None else '0',
+            'is_header': row.is_header,
+            'order': row.order,
+        }
+        for row in sec.rows.all()
+    ]
+    request.session['copied_steel_section'] = {
+        'title': sec.title,
+        'rows': rows_data,
+    }
+    messages.success(
+        request,
+        f'Copied "{sec.title}" ({len(rows_data)} row{"s" if len(rows_data) != 1 else ""}). Click "Paste Section" to insert a copy here or in another bill.',
+    )
+    return redirect(f"{reverse('billing:bill_detail', args=[sec.bill_id])}?tab=sariya")
+
+
+@billing_login_required
+@require_POST
+def steel_section_paste(request, bill_id):
+    bill = get_object_or_404(Bill, id=bill_id)
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
+    copied = request.session.get('copied_steel_section')
+    if not copied:
+        messages.warning(request, 'No steel section copied yet. Click "Copy Section" on any section first.')
+        return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=sariya")
+
+    existing_titles = set(bill.steel_sections.values_list('title', flat=True))
+    title = _unique_section_title(existing_titles, copied.get('title') or 'Copied Steel Section')
+    next_serial, next_order = _next_section_position(bill.steel_sections)
+
+    rows_data = copied.get('rows', [])
+    with transaction.atomic():
+        new_sec = SteelSection.objects.create(
+            bill=bill,
+            serial_no=next_serial,
+            title=title,
+            order=next_order,
+        )
+        for idx, rdata in enumerate(rows_data, start=1):
+            try:
+                dia = int(rdata.get('diameter') or 10)
+            except (TypeError, ValueError):
+                dia = 10
+            SteelRow.objects.create(
+                section=new_sec,
+                serial_no=rdata.get('serial_no', ''),
+                description=rdata.get('description', ''),
+                diameter=dia,
+                calc_nos=rdata.get('calc_nos', ''),
+                shape=rdata.get('shape', ''),
+                no_of_bars=_dec(rdata.get('no_of_bars'), Decimal('0')),
+                cutting_length=_dec(rdata.get('cutting_length'), Decimal('0')),
+                is_header=bool(rdata.get('is_header', False)),
+                order=rdata.get('order') or idx,
+            )
+
+    messages.success(
+        request,
+        f'Pasted "{new_sec.title}" ({len(rows_data)} row{"s" if len(rows_data) != 1 else ""}).',
+    )
+    return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=sariya")
+
+
+@billing_login_required
+@require_POST
 def steel_section_delete(request, section_id):
     sec = get_object_or_404(SteelSection, id=section_id)
     blocked = _require_site_access(request, sec.bill.work_site)
     if blocked:
         return blocked
-    bill_id = sec.bill_id
-    sec.delete()
+    bill = sec.bill
+    bill_id = bill.id
+    with transaction.atomic():
+        sec.delete()
+        _renumber_sections(bill.steel_sections)
     return redirect(f"{reverse('billing:bill_detail', args=[bill_id])}?tab=sariya")
 
 

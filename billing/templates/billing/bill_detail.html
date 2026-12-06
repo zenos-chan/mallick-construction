@@ -401,11 +401,21 @@
       Unit weights (kg/m): 8mm=0.395, 10mm=0.62, 12mm=0.89, 16mm=1.58, 20mm=2.47, 25mm=3.858, 28mm=4.839, 32mm=6.32.
     </span>
   </div>
-  <form method="post" action="{% url 'billing:steel_section_add' bill.id %}" class="flex-row" style="margin: 0;">
-    {% csrf_token %}
-    <input name="title" placeholder="New Steel Section (e.g. Steel 7.2)" required style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 220px;">
-    <button type="submit" class="btn btn-accent btn-sm">+ Add Steel Section</button>
-  </form>
+  <div class="flex-row" style="gap: 8px; flex-wrap: wrap;">
+    {% if copied_steel_section %}
+    <form method="post" action="{% url 'billing:steel_section_paste' bill.id %}" style="margin: 0;">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-success btn-sm" title="Paste &quot;{{ copied_steel_section.title }}&quot; ({{ copied_steel_section.rows|length }} rows)">
+        Paste Section ({{ copied_steel_section.title|truncatechars:22 }})
+      </button>
+    </form>
+    {% endif %}
+    <form method="post" action="{% url 'billing:steel_section_add' bill.id %}" class="flex-row" style="margin: 0;">
+      {% csrf_token %}
+      <input name="title" placeholder="New Steel Section (e.g. Steel 7.2)" required style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 220px;">
+      <button type="submit" class="btn btn-accent btn-sm">+ Add Steel Section</button>
+    </form>
+  </div>
 </div>
 
 {% for sec in bill.steel_sections.all %}
@@ -422,6 +432,10 @@
       <span class="fw-bold sec-total-weight">{{ sec.total_weight|inr }} kg</span>
     </div>
     <div class="flex-row" style="gap: 6px;">
+      <form method="post" action="{% url 'billing:steel_section_copy' sec.id %}" style="margin: 0;">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-xs">Copy Section</button>
+      </form>
       <form method="post" action="{% url 'billing:steel_section_send_to_abstract' sec.id %}" style="margin: 0;">
         {% csrf_token %}
         <input type="hidden" name="unit" value="Kg">
