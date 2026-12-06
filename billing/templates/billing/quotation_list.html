@@ -34,13 +34,7 @@
   <div class="card-header">
     <form method="get" class="flex-row" style="margin: 0; width: 100%; justify-content: space-between;">
       <div class="flex-row" style="gap: 8px;">
-        <input type="text" name="q" value="{{ query }}" placeholder="Search quotation no, site, client, subject..." style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 240px;">
-        <select name="site" style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;">
-          <option value="">All Work Sites</option>
-          {% for s in sites %}
-            <option value="{{ s.id }}" {% if selected_site_id == s.id|stringformat:"s" %}selected{% endif %}>{{ s.client_name }} — {{ s.name }}</option>
-          {% endfor %}
-        </select>
+        <input type="text" name="q" value="{{ query }}" placeholder="Search quotation no, subject..." style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 240px;">
         <select name="status" style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;">
           <option value="">All Statuses</option>
           {% for val, label in status_choices %}
@@ -61,8 +55,6 @@
         <tr>
           <th>Quotation No.</th>
           <th>Date</th>
-          <th>Work Site</th>
-          <th>Client</th>
           <th>Subject</th>
           <th>Status</th>
           <th>Rate Items</th>
@@ -76,14 +68,6 @@
               <a href="{% url 'billing:quotation_detail' q.id %}" style="color: var(--primary); text-decoration: none;">{{ q.quotation_number }}</a>
             </td>
             <td class="text-center">{{ q.quotation_date|date:"d-m-Y" }}</td>
-            <td>
-              {% if q.work_site %}
-                <a href="{% url 'billing:work_site_detail' q.work_site.id %}" style="color: var(--text); font-weight: 600; text-decoration: none;">{{ q.work_site.name }}</a>
-              {% else %}
-                {{ q.site_name }}
-              {% endif %}
-            </td>
-            <td>{{ q.client_name }}</td>
             <td>{{ q.subject }}</td>
             <td class="text-center">
               <span class="status-badge {% if q.status == 'APPROVED' %}COMPLETED{% elif q.status == 'SENT' %}ACTIVE{% else %}ON_HOLD{% endif %}">
@@ -105,7 +89,7 @@
           </tr>
         {% empty %}
           <tr>
-            <td colspan="8" class="text-center text-muted" style="padding: 28px;">
+            <td colspan="6" class="text-center text-muted" style="padding: 28px;">
               No site quotations yet. Click <strong>+ New Site Quotation</strong> to create one using the 2026 Reference Rate List.
             </td>
           </tr>

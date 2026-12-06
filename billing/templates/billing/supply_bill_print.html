@@ -1,0 +1,389 @@
+{% load billing_extras %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{ supply_bill.bill_number }} • {{ supply_bill.client_name }} (Supply Bill Print)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      color: #0f172a;
+      margin: 0;
+      padding: 20px;
+      background: #e2e8f0;
+      font-size: 11.5px;
+    }
+    .toolbar {
+      max-width: {% if paper == 'letter' %}11in{% else %}297mm{% endif %};
+      margin: 0 auto 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 8px;
+    }
+    .toolbar a, .toolbar button {
+      padding: 6px 12px;
+      border-radius: 5px;
+      border: 1px solid #475569;
+      background: #1e293b;
+      color: #fff;
+      cursor: pointer;
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .toolbar a.active-opt { background: #1d4ed8; border-color: #3b82f6; }
+    .toolbar button.print-btn { background: #d97706; border-color: #d97706; }
+    .page-sheet {
+      max-width: {% if paper == 'letter' %}11in{% else %}297mm{% endif %};
+      margin: 0 auto 24px;
+      background: #fff;
+      padding: {% if letterpad %}26mm 10mm 10mm 10mm{% else %}12mm 10mm{% endif %};
+      box-shadow: 0 2px 10px rgba(0,0,0,0.12);
+    }
+    .sheet-portrait {
+      max-width: {% if paper == 'letter' %}8.5in{% else %}210mm{% endif %};
+      padding: {% if letterpad %}30mm 12mm 12mm 12mm{% else %}14mm 12mm{% endif %};
+      page: portrait-sheet;
+    }
+    .sheet-landscape {
+      page: landscape-sheet;
+    }
+    .sheet-break { page-break-before: always; break-before: page; }
+    .orient-note {
+      font-size: 10.5px;
+      color: #475569;
+      text-align: right;
+      margin-bottom: 5px;
+      font-weight: 600;
+    }
+    .gst-header {
+      border: 1.5px solid #0f172a;
+      border-bottom: none;
+      background: #fff;
+    }
+    .gst-top-strip {
+      display: flex;
+      justify-content: space-between;
+      padding: 4px 10px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      border-bottom: 1px solid #334155;
+      background: #f1f5f9;
+    }
+    .gst-company-box {
+      display: flex;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 8px 10px;
+      border-bottom: 1.5px solid #0f172a;
+    }
+    .gst-company-name { font-size: 17px; font-weight: 800; color: #0f172a; }
+    .gst-company-tagline { font-size: 10.5px; font-weight: 700; color: #1d4ed8; text-transform: uppercase; margin-top: 1px; }
+    .gst-company-address { font-size: 10.5px; color: #334155; margin-top: 2px; }
+    .gst-company-contact { font-size: 10.5px; text-align: right; white-space: nowrap; }
+    .gst-sheet-bar {
+      display: flex;
+      justify-content: space-between;
+      padding: 5px 10px;
+      background: #0f172a;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .gst-meta-inline {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 6px 10px;
+      font-size: 11px;
+      background: #f8fafc;
+      border-bottom: 1px solid #334155;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 10.5px;
+    }
+    th, td {
+      border: 1px solid #334155;
+      padding: 5px 6px;
+    }
+    .total-bg { background: #f8fafc; font-weight: 700; }
+    .grand-bg { background: #e2e8f0; font-weight: 800; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .center { text-align: center; }
+    .bold { font-weight: 700; }
+    .neg { color: #be123c; font-weight: 600; }
+    .sign-grid {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 42px;
+      padding: 0 12px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .sign-box {
+      text-align: center;
+      min-width: 180px;
+      border-top: 1px solid #334155;
+      padding-top: 5px;
+    }
+    @page {
+      size: {% if paper == 'letter' %}letter{% else %}A4{% endif %} {% if sheets == 'log' %}landscape{% else %}portrait{% endif %};
+      margin: {% if letterpad %}26mm 10mm 10mm 10mm{% else %}10mm{% endif %};
+    }
+    @page portrait-sheet {
+      size: {% if paper == 'letter' %}letter{% else %}A4{% endif %} portrait;
+      margin: {% if letterpad %}30mm 10mm 10mm 10mm{% else %}10mm{% endif %};
+    }
+    @page landscape-sheet {
+      size: {% if paper == 'letter' %}letter{% else %}A4{% endif %} landscape;
+      margin: {% if letterpad %}24mm 10mm 10mm 10mm{% else %}10mm{% endif %};
+    }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .toolbar, .orient-note { display: none !important; }
+      .page-sheet { box-shadow: none; margin: 0; max-width: none; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+      <strong>Supply Bill Print:</strong> {{ supply_bill.bill_number }}
+      <span style="color:#94a3b8; margin-left: 6px;">Sheet:</span>
+      <a href="?sheets=all&paper={{ paper }}&letterpad={{ letterpad|yesno:'1,0' }}" class="{% if sheets == 'all' %}active-opt{% endif %}">All (Abstract + Log)</a>
+      <a href="?sheets=abstract&paper={{ paper }}&letterpad={{ letterpad|yesno:'1,0' }}" class="{% if sheets == 'abstract' %}active-opt{% endif %}">Abstract Only</a>
+      <a href="?sheets=log&paper={{ paper }}&letterpad={{ letterpad|yesno:'1,0' }}" class="{% if sheets == 'log' %}active-opt{% endif %}">Supply Log Only</a>
+      <span style="color:#94a3b8; margin-left: 6px;">Paper:</span>
+      <a href="?sheets={{ sheets }}&paper=a4&letterpad={{ letterpad|yesno:'1,0' }}" class="{% if paper == 'a4' %}active-opt{% endif %}">A4</a>
+      <a href="?sheets={{ sheets }}&paper=letter&letterpad={{ letterpad|yesno:'1,0' }}" class="{% if paper == 'letter' %}active-opt{% endif %}">Letter</a>
+      <a href="?sheets={{ sheets }}&paper={{ paper }}&letterpad={% if letterpad %}0{% else %}1{% endif %}" class="{% if letterpad %}active-opt{% endif %}">Letterpad Mode</a>
+    </div>
+    <div style="display:flex; gap:8px;">
+      <a href="{% url 'billing:supply_bill_detail' supply_bill.id %}">← Back to Editor</a>
+      <button type="button" class="print-btn" onclick="window.print()">Print / Save PDF</button>
+    </div>
+  </div>
+
+  {% if sheets == 'all' or sheets == 'abstract' %}
+  <section class="page-sheet sheet-portrait">
+    <div class="orient-note">{{ paper|upper }} • Portrait (Supply Abstract)</div>
+    <div class="gst-header">
+      {% if not letterpad %}
+      <div class="gst-top-strip">
+        <span>ABSTRACT • LABOUR &amp; MACHINE SUPPLY BILL</span>
+        <span>{% if supply_bill.contractor_gstin %}GSTIN: {{ supply_bill.contractor_gstin }}{% else %}{{ supply_bill.bill_number }}{% endif %}</span>
+      </div>
+      <div class="gst-company-box">
+        <div>
+          <div class="gst-company-name">{{ supply_bill.contractor_name|upper }}</div>
+          {% if supply_bill.contractor_tagline %}
+            <div class="gst-company-tagline">{{ supply_bill.contractor_tagline }}</div>
+          {% endif %}
+          <div class="gst-company-address">{{ supply_bill.contractor_address }}</div>
+        </div>
+        <div class="gst-company-contact">
+          {% if supply_bill.contractor_phone %}<div><strong>Mob:</strong> {{ supply_bill.contractor_phone }}</div>{% endif %}
+          {% if supply_bill.contractor_email %}<div><strong>Email:</strong> {{ supply_bill.contractor_email }}</div>{% endif %}
+          {% if supply_bill.contractor_gstin %}<div><strong>GSTIN:</strong> {{ supply_bill.contractor_gstin }}</div>{% endif %}
+        </div>
+      </div>
+      {% endif %}
+      <div class="gst-sheet-bar">
+        <span>ABSTRACT SHEET — LABOUR &amp; MACHINE SUPPLY</span>
+        <span>{{ supply_bill.bill_number }}</span>
+      </div>
+      <div class="gst-meta-inline">
+        <span><strong>Company:</strong> {{ supply_bill.client_name }}</span>
+        <span><strong>Site:</strong> {{ supply_bill.building_name }}</span>
+        {% if supply_bill.period_from or supply_bill.period_to %}
+          <span><strong>Period:</strong> {{ supply_bill.period_from|date:"d/m/Y"|default:"-" }} to {{ supply_bill.period_to|date:"d/m/Y"|default:"-" }}</span>
+        {% endif %}
+        <span><strong>Date:</strong> {{ supply_bill.bill_date|date:"d/m/Y" }}</span>
+      </div>
+    </div>
+
+    <table style="font-size: 11.5px;">
+      <tr class="total-bg">
+        <th style="width: 48px;">S.No.</th>
+        <th>Section / Category</th>
+        <th style="width: 75px;">Unit</th>
+        <th style="width: 110px;">Total Qty / Shifts</th>
+        <th style="width: 110px;">Rate (₹)</th>
+        <th style="width: 130px;">Amount (₹)</th>
+      </tr>
+      <tr>
+        <td class="center">1</td>
+        <td class="bold">Carpenter</td>
+        <td class="center">Shift</td>
+        <td class="num bold">{{ supply_bill.total_carpenter|clean_num }}</td>
+        <td class="num">₹ {{ supply_bill.carpenter_rate|inr }}</td>
+        <td class="num bold">₹ {{ supply_bill.carpenter_amount|inr }}</td>
+      </tr>
+      <tr>
+        <td class="center">2</td>
+        <td class="bold">Mistri</td>
+        <td class="center">Shift</td>
+        <td class="num bold">{{ supply_bill.total_mistri|clean_num }}</td>
+        <td class="num">₹ {{ supply_bill.mistri_rate|inr }}</td>
+        <td class="num bold">₹ {{ supply_bill.mistri_amount|inr }}</td>
+      </tr>
+      <tr>
+        <td class="center">3</td>
+        <td class="bold">Labour</td>
+        <td class="center">Shift</td>
+        <td class="num bold">{{ supply_bill.total_labour|clean_num }}</td>
+        <td class="num">₹ {{ supply_bill.labour_rate|inr }}</td>
+        <td class="num bold">₹ {{ supply_bill.labour_amount|inr }}</td>
+      </tr>
+      <tr>
+        <td class="center">4</td>
+        <td class="bold">Supervisor</td>
+        <td class="center">Shift</td>
+        <td class="num bold">{{ supply_bill.total_supervisor|clean_num }}</td>
+        <td class="num">₹ {{ supply_bill.supervisor_rate|inr }}</td>
+        <td class="num bold">₹ {{ supply_bill.supervisor_amount|inr }}</td>
+      </tr>
+      <tr class="total-bg">
+        <td colspan="3" class="num">Total Manpower Shifts</td>
+        <td class="num">{{ supply_bill.total_manpower|clean_num }}</td>
+        <td class="num">Subtotal</td>
+        <td class="num">₹ {{ supply_bill.subtotal_amount|inr }}</td>
+      </tr>
+      {% if supply_bill.include_gst %}
+      <tr>
+        <td colspan="5" class="num">S GST {{ supply_bill.sgst_rate|clean_num }}%</td>
+        <td class="num">₹ {{ supply_bill.sgst_amount|inr }}</td>
+      </tr>
+      <tr>
+        <td colspan="5" class="num">C GST {{ supply_bill.cgst_rate|clean_num }}%</td>
+        <td class="num">₹ {{ supply_bill.cgst_amount|inr }}</td>
+      </tr>
+      {% endif %}
+      <tr class="grand-bg">
+        <td colspan="5" class="num">Grand Total</td>
+        <td class="num">₹ {{ supply_bill.grand_total|inr }}</td>
+      </tr>
+      {% if supply_bill.apply_tds %}
+      <tr>
+        <td colspan="5" class="num">Less: TDS 1% (on Subtotal)</td>
+        <td class="num neg">- ₹ {{ supply_bill.tds_amount|inr }}</td>
+      </tr>
+      <tr class="grand-bg">
+        <td colspan="5" class="num">Net Payable</td>
+        <td class="num">₹ {{ supply_bill.net_payable|inr }}</td>
+      </tr>
+      {% endif %}
+    </table>
+
+    {% if supply_bill.notes %}
+    <div style="margin-top: 12px; font-size: 11px; padding: 6px 10px; border: 1px solid #cbd5e1; background: #f8fafc;">
+      <strong>Notes:</strong> {{ supply_bill.notes }}
+    </div>
+    {% endif %}
+
+    <div class="sign-grid">
+      <div class="sign-box">Client / Site Engineer Signature</div>
+      <div class="sign-box">For {{ supply_bill.contractor_name }}</div>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if sheets == 'all' or sheets == 'log' %}
+  <section class="page-sheet sheet-landscape {% if sheets == 'all' %}sheet-break{% endif %}">
+    <div class="orient-note">{{ paper|upper }} • Landscape (Daily Supply Log)</div>
+    <div class="gst-header">
+      {% if not letterpad %}
+      <div class="gst-top-strip">
+        <span>DAILY LABOUR &amp; MACHINE SUPPLY LOG</span>
+        <span>{% if supply_bill.contractor_gstin %}GSTIN: {{ supply_bill.contractor_gstin }}{% else %}{{ supply_bill.bill_number }}{% endif %}</span>
+      </div>
+      <div class="gst-company-box">
+        <div>
+          <div class="gst-company-name">{{ supply_bill.contractor_name|upper }}</div>
+          <div class="gst-company-address">{% if supply_bill.contractor_tagline %}{{ supply_bill.contractor_tagline }} • {% endif %}{{ supply_bill.contractor_address }}</div>
+        </div>
+        <div class="gst-company-contact">
+          {% if supply_bill.contractor_phone %}<div><strong>Mob:</strong> {{ supply_bill.contractor_phone }}</div>{% endif %}
+          {% if supply_bill.contractor_email %}<div><strong>Email:</strong> {{ supply_bill.contractor_email }}</div>{% endif %}
+        </div>
+      </div>
+      {% endif %}
+      <div class="gst-sheet-bar">
+        <span>LABOUR &amp; MACHINE SUPPLY RECORD — {{ supply_bill.building_name|upper }}</span>
+        <span>{{ supply_bill.bill_number }}</span>
+      </div>
+      <div class="gst-meta-inline">
+        <span><strong>Company:</strong> {{ supply_bill.client_name }}</span>
+        <span><strong>Site:</strong> {{ supply_bill.building_name }}</span>
+        {% if supply_bill.period_from or supply_bill.period_to %}
+          <span><strong>Period:</strong> {{ supply_bill.period_from|date:"d/m/Y"|default:"-" }} to {{ supply_bill.period_to|date:"d/m/Y"|default:"-" }}</span>
+        {% endif %}
+        <span><strong>Date:</strong> {{ supply_bill.bill_date|date:"d/m/Y" }}</span>
+      </div>
+    </div>
+
+    <table>
+      <tr class="total-bg">
+        <th style="width: 34px;">S.No</th>
+        <th>Description</th>
+        <th style="width: 72px;">Date</th>
+        <th style="width: 56px;">Carpenter</th>
+        <th style="width: 48px;">Mistri</th>
+        <th style="width: 48px;">Labour</th>
+        <th style="width: 60px;">Supervisor</th>
+        <th>Work Details</th>
+        <th>Machines Used</th>
+        <th style="width: 56px;">Time In</th>
+        <th style="width: 56px;">Time Out</th>
+        <th style="width: 82px;">Amount (₹)</th>
+      </tr>
+      {% for item in supply_bill.items.all %}
+      <tr>
+        <td class="center">{{ forloop.counter }}</td>
+        <td>{{ item.description }}</td>
+        <td class="center">{{ item.work_date|date:"d-m-Y"|default:"-" }}</td>
+        <td class="center num">{% if item.carpenter %}{{ item.carpenter|clean_num }}{% endif %}</td>
+        <td class="center num">{% if item.mistri %}{{ item.mistri|clean_num }}{% endif %}</td>
+        <td class="center num">{% if item.labour %}{{ item.labour|clean_num }}{% endif %}</td>
+        <td class="center num">{% if item.supervisor %}{{ item.supervisor|clean_num }}{% endif %}</td>
+        <td>{{ item.work_details }}</td>
+        <td>{{ item.machines_used }}</td>
+        <td class="center">{{ item.time_in|time:"H:i"|default:"" }}</td>
+        <td class="center">{{ item.time_out|time:"H:i"|default:"" }}</td>
+        <td class="num">₹ {{ item.amount|inr }}</td>
+      </tr>
+      {% endfor %}
+      <tr class="total-bg">
+        <td colspan="3" class="num">Total Carpenter / Mistri / Labour / Supervisor</td>
+        <td class="center num">{{ supply_bill.total_carpenter|clean_num }}</td>
+        <td class="center num">{{ supply_bill.total_mistri|clean_num }}</td>
+        <td class="center num">{{ supply_bill.total_labour|clean_num }}</td>
+        <td class="center num">{{ supply_bill.total_supervisor|clean_num }}</td>
+        <td colspan="4" class="num">Subtotal</td>
+        <td class="num">₹ {{ supply_bill.subtotal_amount|inr }}</td>
+      </tr>
+      <tr>
+        <td colspan="3" class="num"><strong>Defined Shift Rate (₹)</strong></td>
+        <td class="center num">₹ {{ supply_bill.carpenter_rate|inr }}</td>
+        <td class="center num">₹ {{ supply_bill.mistri_rate|inr }}</td>
+        <td class="center num">₹ {{ supply_bill.labour_rate|inr }}</td>
+        <td class="center num">₹ {{ supply_bill.supervisor_rate|inr }}</td>
+        <td colspan="5"></td>
+      </tr>
+    </table>
+  </section>
+  {% endif %}
+</body>
+</html>

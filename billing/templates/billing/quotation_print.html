@@ -122,16 +122,8 @@
         <td colspan="6" class="hdr-sheet">SITE RATE QUOTATION</td>
       </tr>
       <tr>
-        <td colspan="4" class="bold">Client: {{ quotation.client_name }}</td>
-        <td colspan="2" class="bold">Quotation No.: {{ quotation.quotation_number }}</td>
-      </tr>
-      <tr>
-        <td colspan="4" class="bold">
-          Work Site: {{ quotation.site_name }}{% if quotation.site_location %} ({{ quotation.site_location }}){% endif %}
-        </td>
-        <td colspan="2" class="bold">
-          Date: {{ quotation.quotation_date|date:"d-m-Y" }}{% if quotation.valid_until %} • Valid Till: {{ quotation.valid_until|date:"d-m-Y" }}{% endif %}
-        </td>
+        <td colspan="3" class="bold">Quotation No.: {{ quotation.quotation_number }}</td>
+        <td colspan="3" class="bold" style="text-align: right;">Date: {{ quotation.quotation_date|date:"d-m-Y" }}</td>
       </tr>
       <tr>
         <td colspan="6"><strong>Subject:</strong> {{ quotation.subject }}</td>

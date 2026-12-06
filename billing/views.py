@@ -17,7 +17,7 @@ from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.views import LoginView
 from django.core.management import call_command
 from django.db import OperationalError, ProgrammingError, connection, transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Max, Q, Sum
 from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -34,7 +34,9 @@ from .excel_io import (
     export_bill_to_workbook,
     export_payments_to_workbook,
     export_quotation_to_workbook,
+    export_supply_bill_to_workbook,
     import_bill_from_workbook,
+    import_supply_bill_from_workbook,
     sync_rate_list_from_reference,
 )
 from .forms import (
@@ -47,6 +49,8 @@ from .forms import (
     RateListItemForm,
     ShowcaseProjectForm,
     SiteQuotationForm,
+    SupplyBillForm,
+    SupplyExcelImportForm,
     WorkSiteForm,
 )
 from .models import (
@@ -66,6 +70,9 @@ from .models import (
     SiteQuotation,
     SteelRow,
     SteelSection,
+    SupplyBill,
+    SupplyBillItem,
+    UserAccessProfile,
     WorkSite,
     parse_calc_nos,
 )
@@ -76,6 +83,37 @@ def _is_ajax(request) -> bool:
         request.headers.get('X-Requested-With') == 'XMLHttpRequest'
         or 'application/json' in request.headers.get('Accept', '')
     )
+
+
+def _is_engineer_user(user) -> bool:
+    if not user or not getattr(user, 'is_authenticated', False) or getattr(user, 'is_staff', False):
+        return False
+    profile = getattr(user, 'access_profile', None)
+    return bool(profile and profile.role == UserAccessProfile.ROLE_ENGINEER)
+
+
+def _allowed_sites_queryset(user):
+    if _is_engineer_user(user):
+        return user.access_profile.assigned_sites.all()
+    return WorkSite.objects.all()
+
+
+def _require_non_engineer_or_forbidden(request):
+    if _is_engineer_user(request.user):
+        if _is_ajax(request):
+            return JsonResponse({'ok': False, 'error': 'Access restricted to Admin / Billing users.'}, status=403)
+        return HttpResponseForbidden('Access restricted for Engineer accounts.')
+    return None
+
+
+def _require_site_access(request, work_site):
+    if not _is_engineer_user(request.user):
+        return None
+    if work_site is not None and request.user.access_profile.assigned_sites.filter(id=work_site.id).exists():
+        return None
+    if _is_ajax(request):
+        return JsonResponse({'ok': False, 'error': 'You do not have access to this Work Site.'}, status=403)
+    return HttpResponseForbidden('You do not have access to this Work Site.')
 
 
 def billing_login_required(view_func):
@@ -141,6 +179,12 @@ def _dec(val, default=None):
         return Decimal(str(val).strip())
     except (InvalidOperation, ValueError):
         return default
+
+
+def _as_bool(val) -> bool:
+    if isinstance(val, bool):
+        return val
+    return str(val or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
 def _bill_summary_dict(bill: Bill) -> dict:
@@ -223,12 +267,14 @@ def public_inquiry_submit(request):
 
 @billing_login_required
 def dashboard(request):
-    sites_qs = WorkSite.objects.prefetch_related(
+    is_eng = _is_engineer_user(request.user)
+    allowed_sites = _allowed_sites_queryset(request.user)
+    sites_qs = allowed_sites.prefetch_related(
         'bills__abstract_items',
         'bills__measurement_sections__rows',
         'bills__steel_sections__rows',
         'quotations__items',
-    ).all()
+    )
 
     query = request.GET.get('q', '').strip()
     status_filter = request.GET.get('status', '').strip()
@@ -244,15 +290,21 @@ def dashboard(request):
         sites_qs = sites_qs.filter(status=status_filter)
 
     sites = list(sites_qs)
-    unassigned_bills = list(
-        Bill.objects.filter(work_site__isnull=True).prefetch_related(
-            'abstract_items', 'measurement_sections__rows', 'steel_sections__rows'
+    unassigned_bills = (
+        []
+        if is_eng
+        else list(
+            Bill.objects.filter(work_site__isnull=True).prefetch_related(
+                'abstract_items', 'measurement_sections__rows', 'steel_sections__rows'
+            )
         )
     )
 
-    all_bills_qs = Bill.objects.prefetch_related(
-        'abstract_items', 'measurement_sections__rows', 'steel_sections__rows'
-    ).all()
+    all_bills_qs = (
+        Bill.objects.filter(work_site__in=allowed_sites)
+        if is_eng
+        else Bill.objects.all()
+    ).prefetch_related('abstract_items', 'measurement_sections__rows', 'steel_sections__rows')
     total_billed = sum((s.total_billed for s in sites), Decimal('0.00')) + sum(
         (b.grand_total for b in unassigned_bills), Decimal('0.00')
     )
@@ -260,7 +312,11 @@ def dashboard(request):
         (b.total_steel_weight_kg for b in unassigned_bills), Decimal('0')
     )
     total_bills_count = sum(s.bills.count() for s in sites) + len(unassigned_bills)
-    total_quotations_count = SiteQuotation.objects.count()
+    total_quotations_count = 0 if is_eng else SiteQuotation.objects.count()
+    import_form = ExcelImportForm()
+    if is_eng:
+        import_form.fields['work_site'].queryset = allowed_sites
+        import_form.fields['work_site'].empty_label = '-- Select Assigned Work Site --'
 
     return render(
         request,
@@ -276,20 +332,26 @@ def dashboard(request):
             'query': query,
             'status_filter': status_filter,
             'status_choices': WorkSite.STATUS_CHOICES,
-            'import_form': ExcelImportForm(),
+            'import_form': import_form,
             'company': CompanyProfile.get_default(),
-            'new_inquiries_count': ClientInquiry.objects.filter(status=ClientInquiry.STATUS_NEW).count(),
+            'new_inquiries_count': 0 if is_eng else ClientInquiry.objects.filter(status=ClientInquiry.STATUS_NEW).count(),
         },
     )
 
 
 @billing_login_required
 def all_bills(request):
+    is_eng = _is_engineer_user(request.user)
+    allowed_sites = _allowed_sites_queryset(request.user)
     bills = Bill.objects.select_related('work_site').prefetch_related(
         'abstract_items',
         'measurement_sections__rows',
         'steel_sections__rows',
-    ).all()
+    )
+    if is_eng:
+        bills = bills.filter(work_site__in=allowed_sites)
+    else:
+        bills = bills.all()
 
     query = request.GET.get('q', '').strip()
     site_id = request.GET.get('site', '').strip()
@@ -305,16 +367,20 @@ def all_bills(request):
 
     bills_list = list(bills)
     total_billed = sum((b.grand_total for b in bills_list), Decimal('0.00'))
+    import_form = ExcelImportForm()
+    if is_eng:
+        import_form.fields['work_site'].queryset = allowed_sites
+        import_form.fields['work_site'].empty_label = '-- Select Assigned Work Site --'
     return render(
         request,
         'billing/all_bills.html',
         {
             'bills': bills_list,
-            'sites': WorkSite.objects.all(),
+            'sites': allowed_sites,
             'selected_site_id': site_id,
             'total_billed': total_billed,
             'query': query,
-            'import_form': ExcelImportForm(),
+            'import_form': import_form,
             'company': CompanyProfile.get_default(),
         },
     )
@@ -322,6 +388,9 @@ def all_bills(request):
 
 @billing_login_required
 def work_site_create(request):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     if request.method == 'POST':
         form = WorkSiteForm(request.POST)
         if form.is_valid():
@@ -341,12 +410,18 @@ def work_site_detail(request, site_id):
             'bills__measurement_sections__rows',
             'bills__steel_sections__rows',
             'quotations__items',
+            'supply_bills__items',
         ),
         id=site_id,
     )
+    blocked = _require_site_access(request, site)
+    if blocked:
+        return blocked
     bills = list(site.bills.all())
     quotations = list(site.quotations.all())
+    supply_bills = list(site.supply_bills.all())
     import_form = ExcelImportForm(initial={'work_site': site})
+    supply_import_form = SupplyExcelImportForm(initial={'work_site': site})
     return render(
         request,
         'billing/work_site_detail.html',
@@ -354,15 +429,21 @@ def work_site_detail(request, site_id):
             'site': site,
             'bills': bills,
             'quotations': quotations,
+            'supply_bills': supply_bills,
             'import_form': import_form,
+            'supply_import_form': supply_import_form,
             'suggested_bill_no': site.suggest_next_bill_number(),
             'suggested_quotation_no': site.suggest_next_quotation_number(),
+            'suggested_supply_bill_no': site.suggest_next_supply_bill_number(),
         },
     )
 
 
 @billing_login_required
 def work_site_edit(request, site_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     site = get_object_or_404(WorkSite, id=site_id)
     if request.method == 'POST':
         form = WorkSiteForm(request.POST, instance=site)
@@ -378,6 +459,9 @@ def work_site_edit(request, site_id):
 @billing_login_required
 @require_POST
 def work_site_delete(request, site_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     site = get_object_or_404(WorkSite, id=site_id)
     name = site.name
     site.delete()
@@ -387,6 +471,9 @@ def work_site_delete(request, site_id):
 
 @billing_login_required
 def company_settings(request):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     profile = CompanyProfile.get_default()
     if request.method == 'POST':
         form = CompanyProfileForm(request.POST, instance=profile)
@@ -415,6 +502,10 @@ def next_bill_number_api(request):
             pass
 
     site = WorkSite.objects.filter(id=site_id).first() if site_id else None
+    if _is_engineer_user(request.user):
+        blocked = _require_site_access(request, site)
+        if blocked:
+            return blocked
     suggested = WorkSite.suggest_bill_number(
         work_site=site,
         building_name=building,
@@ -435,9 +526,19 @@ def next_bill_number_api(request):
 @billing_login_required
 def bill_create(request, site_id=None):
     profile = CompanyProfile.get_default()
+    is_eng = _is_engineer_user(request.user)
+    allowed_sites = _allowed_sites_queryset(request.user)
     site = get_object_or_404(WorkSite, id=site_id) if site_id else None
     if site is None and request.GET.get('site'):
         site = WorkSite.objects.filter(id=request.GET.get('site')).first()
+    if site is not None:
+        blocked = _require_site_access(request, site)
+        if blocked:
+            return blocked
+    elif is_eng and not allowed_sites.exists():
+        return HttpResponseForbidden('No Work Sites have been assigned to your Engineer account yet.')
+    elif is_eng and site is None and allowed_sites.count() == 1:
+        site = allowed_sites.first()
 
     today = timezone.localdate()
     initial = {
@@ -461,9 +562,16 @@ def bill_create(request, site_id=None):
 
     if request.method == 'POST':
         form = BillForm(request.POST)
+        if is_eng:
+            form.fields['work_site'].queryset = allowed_sites
+            form.fields['work_site'].required = True
         if form.is_valid():
             bill = form.save(commit=False)
-            if bill.work_site is None:
+            if is_eng:
+                blocked = _require_site_access(request, bill.work_site)
+                if blocked:
+                    return blocked
+            elif bill.work_site is None:
                 bill.work_site = WorkSite.get_or_create_for_names(bill.client_name, bill.building_name)
             if not (bill.bill_number or '').strip():
                 bill.bill_number = bill.work_site.suggest_next_bill_number(bill_date=bill.bill_date)
@@ -472,17 +580,33 @@ def bill_create(request, site_id=None):
             return redirect('billing:bill_detail', bill_id=bill.id)
     else:
         form = BillForm(initial=initial)
+        if is_eng:
+            form.fields['work_site'].queryset = allowed_sites
+            form.fields['work_site'].required = True
+            form.fields['work_site'].empty_label = '-- Select Assigned Work Site --'
     return render(request, 'billing/bill_form.html', {'form': form, 'is_edit': False, 'site': site})
 
 
 @billing_login_required
 def bill_edit(request, bill_id):
     bill = get_object_or_404(Bill, id=bill_id)
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
+    is_eng = _is_engineer_user(request.user)
+    allowed_sites = _allowed_sites_queryset(request.user)
     if request.method == 'POST':
         form = BillForm(request.POST, instance=bill)
+        if is_eng:
+            form.fields['work_site'].queryset = allowed_sites
+            form.fields['work_site'].required = True
         if form.is_valid():
             edited = form.save(commit=False)
-            if edited.work_site is None:
+            if is_eng:
+                blocked = _require_site_access(request, edited.work_site)
+                if blocked:
+                    return blocked
+            elif edited.work_site is None:
                 edited.work_site = WorkSite.get_or_create_for_names(edited.client_name, edited.building_name)
             if not (edited.bill_number or '').strip():
                 edited.bill_number = edited.work_site.suggest_next_bill_number(bill_date=edited.bill_date)
@@ -491,20 +615,31 @@ def bill_edit(request, bill_id):
             return redirect('billing:bill_detail', bill_id=bill.id)
     else:
         form = BillForm(instance=bill)
+        if is_eng:
+            form.fields['work_site'].queryset = allowed_sites
+            form.fields['work_site'].required = True
     return render(request, 'billing/bill_form.html', {'form': form, 'bill': bill, 'is_edit': True})
 
 
 @billing_login_required
 @require_POST
 def bill_import_excel(request):
+    is_eng = _is_engineer_user(request.user)
     form = ExcelImportForm(request.POST, request.FILES)
+    if is_eng:
+        form.fields['work_site'].queryset = _allowed_sites_queryset(request.user)
+        form.fields['work_site'].required = True
     if not form.is_valid():
         for errs in form.errors.values():
             for e in errs:
                 messages.error(request, e)
         return redirect('billing:dashboard')
+    target_site = form.cleaned_data.get('work_site')
+    if is_eng:
+        blocked = _require_site_access(request, target_site)
+        if blocked:
+            return blocked
     try:
-        target_site = form.cleaned_data.get('work_site')
         with transaction.atomic():
             bill = import_bill_from_workbook(request.FILES['excel_file'], work_site=target_site)
         messages.success(request, f'Imported Excel bill: {bill} (Site: {bill.work_site})')
@@ -517,6 +652,9 @@ def bill_import_excel(request):
 @billing_login_required
 @require_POST
 def bill_load_reference(request):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     ref_path = Path(settings.BASE_DIR) / 'AQ_RA_2.xlsx'
     if not ref_path.exists():
         messages.error(request, 'Reference file AQ_RA_2.xlsx not found.')
@@ -532,6 +670,9 @@ def bill_load_reference(request):
 @require_POST
 def bill_duplicate(request, bill_id):
     source = get_object_or_404(Bill, id=bill_id)
+    blocked = _require_site_access(request, source.work_site)
+    if blocked:
+        return blocked
     today = timezone.localdate()
     if source.work_site is not None:
         next_bill_number = source.work_site.suggest_next_bill_number(bill_date=today)
@@ -581,6 +722,7 @@ def bill_duplicate(request, bill_id):
                     breadth=row.breadth,
                     height=row.height,
                     remark=row.remark,
+                    is_header=row.is_header,
                     order=row.order,
                 )
 
@@ -603,6 +745,7 @@ def bill_duplicate(request, bill_id):
                     shape=row.shape,
                     no_of_bars=row.no_of_bars,
                     cutting_length=row.cutting_length,
+                    is_header=row.is_header,
                     order=row.order,
                 )
 
@@ -630,6 +773,9 @@ def bill_duplicate(request, bill_id):
 @require_POST
 def bill_delete(request, bill_id):
     bill = get_object_or_404(Bill, id=bill_id)
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     site_id = bill.work_site_id
     label = str(bill)
     bill.delete()
@@ -650,6 +796,9 @@ def bill_detail(request, bill_id):
         ),
         id=bill_id,
     )
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     active_tab = request.GET.get('tab', 'abstract')
     if active_tab not in ('abstract', 'measurement', 'sariya'):
         active_tab = 'abstract'
@@ -677,6 +826,9 @@ def bill_export_excel(request, bill_id):
         ),
         id=bill_id,
     )
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     wb = export_bill_to_workbook(bill, paper_size=request.GET.get('paper', 'a4'))
     buf = io.BytesIO()
     wb.save(buf)
@@ -701,6 +853,9 @@ def bill_print(request, bill_id):
         ),
         id=bill_id,
     )
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     sheets = request.GET.get('sheets', 'all')
     if sheets not in ('all', 'abstract', 'measurement', 'sariya'):
         sheets = 'all'
@@ -727,6 +882,9 @@ def bill_print(request, bill_id):
 @require_POST
 def bill_toggle_tds(request, bill_id):
     bill = get_object_or_404(Bill, id=bill_id)
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
     if 'apply_tds' in data:
         val = data.get('apply_tds')
@@ -743,12 +901,38 @@ def bill_toggle_tds(request, bill_id):
     return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=abstract")
 
 
+def _next_order_for_insert(queryset, after_id=None) -> int:
+    """Return the `order` value for a new row, shifting subsequent rows if `after_id` is given."""
+    if after_id is not None and str(after_id).strip() != '':
+        try:
+            target_id = int(after_id)
+        except (TypeError, ValueError):
+            target_id = None
+        if target_id is not None:
+            existing = list(queryset.order_by('order', 'id'))
+            idx = next((i for i, obj in enumerate(existing) if obj.id == target_id), None)
+            if idx is not None:
+                to_update = []
+                for i, obj in enumerate(existing):
+                    desired = (i + 1) if i <= idx else (i + 2)
+                    if obj.order != desired:
+                        obj.order = desired
+                        to_update.append(obj)
+                if to_update:
+                    queryset.model.objects.bulk_update(to_update, ['order'])
+                return idx + 2
+    max_order = queryset.aggregate(m=Max('order'))['m'] or 0
+    return max_order + 1
+
+
 @billing_login_required
 @require_POST
 def abstract_item_add(request, bill_id):
     bill = get_object_or_404(Bill, id=bill_id)
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
-    next_order = (bill.abstract_items.count() or 0) + 1
     source_type = data.get('source_type') or AbstractItem.SOURCE_MANUAL
 
     m_sec = None
@@ -758,27 +942,47 @@ def abstract_item_add(request, bill_id):
     if data.get('steel_section'):
         s_sec = SteelSection.objects.filter(id=data.get('steel_section'), bill=bill).first()
 
-    item = AbstractItem.objects.create(
-        bill=bill,
-        serial_no=(data.get('serial_no') or '').strip(),
-        description=(data.get('description') or 'New Work Item').strip(),
-        unit=(data.get('unit') or '').strip(),
-        source_type=source_type,
-        measurement_section=m_sec,
-        steel_section=s_sec,
-        round_quantity=str(data.get('round_quantity', 'true')).lower() in ('1', 'true', 'yes', 'on'),
-        manual_quantity=_dec(data.get('manual_quantity'), Decimal('0')),
-        rate=_dec(data.get('rate'), Decimal('0')),
-        remark=(data.get('remark') or '').strip(),
-        order=next_order,
-    )
+    if 'description' in data and data.get('description') is not None:
+        description = str(data.get('description')).strip()
+    else:
+        description = 'New Work Item'
+
+    with transaction.atomic():
+        next_order = _next_order_for_insert(bill.abstract_items, data.get('after_id'))
+        item = AbstractItem.objects.create(
+            bill=bill,
+            serial_no=(data.get('serial_no') or '').strip(),
+            description=description,
+            unit=(data.get('unit') or '').strip(),
+            source_type=source_type,
+            measurement_section=m_sec,
+            steel_section=s_sec,
+            round_quantity=str(data.get('round_quantity', 'true')).lower() in ('1', 'true', 'yes', 'on'),
+            manual_quantity=_dec(data.get('manual_quantity'), Decimal('0')),
+            rate=_dec(data.get('rate'), Decimal('0')),
+            remark=(data.get('remark') or '').strip(),
+            order=next_order,
+        )
     if _is_ajax(request):
+        from .templatetags.billing_extras import clean_num
+
         return JsonResponse({
             'ok': True,
             'item': {
                 'id': item.id,
+                'serial_no': item.serial_no,
+                'description': item.description,
+                'unit': item.unit,
+                'source_type': item.source_type,
+                'measurement_section_id': item.measurement_section_id or '',
+                'steel_section_id': item.steel_section_id or '',
+                'manual_quantity': clean_num(item.manual_quantity),
                 'quantity': f'{item.quantity:.2f}',
+                'rate': clean_num(item.rate),
                 'amount': f'{item.amount:.2f}',
+                'remark': item.remark,
+                'update_url': reverse('billing:abstract_item_update', args=[item.id]),
+                'delete_url': reverse('billing:abstract_item_delete', args=[item.id]),
             },
             'summary': _bill_summary_dict(bill),
         })
@@ -789,6 +993,9 @@ def abstract_item_add(request, bill_id):
 @require_POST
 def abstract_item_update(request, item_id):
     item = get_object_or_404(AbstractItem, id=item_id)
+    blocked = _require_site_access(request, item.bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
 
     if 'serial_no' in data:
@@ -837,6 +1044,9 @@ def abstract_item_update(request, item_id):
 def abstract_item_delete(request, item_id):
     item = get_object_or_404(AbstractItem, id=item_id)
     bill = item.bill
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     item.delete()
     if _is_ajax(request):
         return JsonResponse({'ok': True, 'summary': _bill_summary_dict(bill)})
@@ -849,6 +1059,9 @@ def abstract_item_delete(request, item_id):
 @require_POST
 def measurement_section_add(request, bill_id):
     bill = get_object_or_404(Bill, id=bill_id)
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
     next_num = (bill.measurement_sections.count() or 0) + 1
     title = (data.get('title') or f'Section {next_num}').strip()
@@ -872,6 +1085,9 @@ def measurement_section_add(request, bill_id):
 @require_POST
 def measurement_section_update(request, section_id):
     sec = get_object_or_404(MeasurementSection, id=section_id)
+    blocked = _require_site_access(request, sec.bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
     if 'title' in data and str(data.get('title')).strip():
         sec.title = str(data.get('title')).strip()
@@ -890,6 +1106,9 @@ def measurement_section_update(request, section_id):
 @require_POST
 def measurement_section_copy(request, section_id):
     sec = get_object_or_404(MeasurementSection.objects.prefetch_related('rows'), id=section_id)
+    blocked = _require_site_access(request, sec.bill.work_site)
+    if blocked:
+        return blocked
     rows_data = [
         {
             'serial_no': row.serial_no,
@@ -900,6 +1119,7 @@ def measurement_section_copy(request, section_id):
             'breadth': str(row.breadth) if row.breadth is not None else None,
             'height': str(row.height) if row.height is not None else None,
             'remark': row.remark,
+            'is_header': row.is_header,
             'order': row.order,
         }
         for row in sec.rows.all()
@@ -919,6 +1139,9 @@ def measurement_section_copy(request, section_id):
 @require_POST
 def measurement_section_paste(request, bill_id):
     bill = get_object_or_404(Bill, id=bill_id)
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     copied = request.session.get('copied_measurement_section')
     if not copied:
         messages.warning(request, 'No measurement section copied yet. Click "Copy Section" on any section first.')
@@ -957,6 +1180,7 @@ def measurement_section_paste(request, bill_id):
                 breadth=_dec(rdata.get('breadth'), None),
                 height=_dec(rdata.get('height'), None),
                 remark=rdata.get('remark', ''),
+                is_header=bool(rdata.get('is_header', False)),
                 order=rdata.get('order') or idx,
             )
 
@@ -971,6 +1195,9 @@ def measurement_section_paste(request, bill_id):
 @require_POST
 def measurement_section_delete(request, section_id):
     sec = get_object_or_404(MeasurementSection, id=section_id)
+    blocked = _require_site_access(request, sec.bill.work_site)
+    if blocked:
+        return blocked
     bill_id = sec.bill_id
     sec.delete()
     return redirect(f"{reverse('billing:bill_detail', args=[bill_id])}?tab=measurement")
@@ -981,6 +1208,9 @@ def measurement_section_delete(request, section_id):
 def measurement_section_send_to_abstract(request, section_id):
     sec = get_object_or_404(MeasurementSection, id=section_id)
     bill = sec.bill
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     existing = bill.abstract_items.filter(measurement_section=sec).first()
     if existing:
         existing.source_type = AbstractItem.SOURCE_MEASUREMENT
@@ -1007,20 +1237,25 @@ def measurement_section_send_to_abstract(request, section_id):
 @require_POST
 def measurement_row_add(request, section_id):
     sec = get_object_or_404(MeasurementSection, id=section_id)
+    blocked = _require_site_access(request, sec.bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
-    next_order = (sec.rows.count() or 0) + 1
-    row = MeasurementRow.objects.create(
-        section=sec,
-        serial_no=(data.get('serial_no') or '').strip(),
-        particulars=(data.get('particulars') or '').strip(),
-        nos_1=_dec(data.get('nos_1'), Decimal('1')),
-        nos_2=_dec(data.get('nos_2'), Decimal('1')),
-        length=_dec(data.get('length'), None),
-        breadth=_dec(data.get('breadth'), None),
-        height=_dec(data.get('height'), None),
-        remark=(data.get('remark') or '').strip(),
-        order=next_order,
-    )
+    with transaction.atomic():
+        next_order = _next_order_for_insert(sec.rows, data.get('after_id'))
+        row = MeasurementRow.objects.create(
+            section=sec,
+            serial_no=(data.get('serial_no') or '').strip(),
+            particulars=(data.get('particulars') or '').strip(),
+            nos_1=_dec(data.get('nos_1'), Decimal('1')),
+            nos_2=_dec(data.get('nos_2'), Decimal('1')),
+            length=_dec(data.get('length'), None),
+            breadth=_dec(data.get('breadth'), None),
+            height=_dec(data.get('height'), None),
+            remark=(data.get('remark') or '').strip(),
+            is_header=_as_bool(data.get('is_header')),
+            order=next_order,
+        )
     if _is_ajax(request):
         from .templatetags.billing_extras import clean_num
 
@@ -1037,6 +1272,7 @@ def measurement_row_add(request, section_id):
                 'height': clean_num(row.height),
                 'quantity': f'{row.quantity:.2f}',
                 'remark': row.remark,
+                'is_header': row.is_header,
                 'update_url': reverse('billing:measurement_row_update', args=[row.id]),
                 'delete_url': reverse('billing:measurement_row_delete', args=[row.id]),
             },
@@ -1050,6 +1286,9 @@ def measurement_row_add(request, section_id):
 @require_POST
 def measurement_row_update(request, row_id):
     row = get_object_or_404(MeasurementRow, id=row_id)
+    blocked = _require_site_access(request, row.section.bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
 
     if 'serial_no' in data:
@@ -1068,12 +1307,14 @@ def measurement_row_update(request, row_id):
         row.height = _dec(data.get('height'), None)
     if 'remark' in data:
         row.remark = str(data.get('remark') or '').strip()
+    if 'is_header' in data:
+        row.is_header = _as_bool(data.get('is_header'))
     row.save()
 
     if _is_ajax(request):
         return JsonResponse({
             'ok': True,
-            'row': {'id': row.id, 'quantity': f'{row.quantity:.2f}'},
+            'row': {'id': row.id, 'quantity': f'{row.quantity:.2f}', 'is_header': row.is_header},
             'section_total': f'{row.section.total_quantity:.2f}',
             'summary': _bill_summary_dict(row.section.bill),
         })
@@ -1086,6 +1327,9 @@ def measurement_row_delete(request, row_id):
     row = get_object_or_404(MeasurementRow, id=row_id)
     sec = row.section
     bill = sec.bill
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     row.delete()
     if _is_ajax(request):
         return JsonResponse({
@@ -1102,14 +1346,25 @@ def measurement_row_delete(request, row_id):
 @require_POST
 def steel_section_add(request, bill_id):
     bill = get_object_or_404(Bill, id=bill_id)
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
     next_num = (bill.steel_sections.count() or 0) + 1
     title = (data.get('title') or f'Steel Section {next_num}').strip()
-    SteelSection.objects.create(
+    sec = SteelSection.objects.create(
         bill=bill,
         serial_no=int(data.get('serial_no') or next_num),
         title=title,
         order=next_num,
+    )
+    SteelRow.objects.create(
+        section=sec,
+        description='',
+        diameter=10,
+        no_of_bars=Decimal('0'),
+        cutting_length=Decimal('0'),
+        order=1,
     )
     return redirect(f"{reverse('billing:bill_detail', args=[bill.id])}?tab=sariya")
 
@@ -1118,6 +1373,9 @@ def steel_section_add(request, bill_id):
 @require_POST
 def steel_section_update(request, section_id):
     sec = get_object_or_404(SteelSection, id=section_id)
+    blocked = _require_site_access(request, sec.bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
     if 'title' in data and str(data.get('title')).strip():
         sec.title = str(data.get('title')).strip()
@@ -1136,6 +1394,9 @@ def steel_section_update(request, section_id):
 @require_POST
 def steel_section_delete(request, section_id):
     sec = get_object_or_404(SteelSection, id=section_id)
+    blocked = _require_site_access(request, sec.bill.work_site)
+    if blocked:
+        return blocked
     bill_id = sec.bill_id
     sec.delete()
     return redirect(f"{reverse('billing:bill_detail', args=[bill_id])}?tab=sariya")
@@ -1146,6 +1407,9 @@ def steel_section_delete(request, section_id):
 def steel_section_send_to_abstract(request, section_id):
     sec = get_object_or_404(SteelSection, id=section_id)
     bill = sec.bill
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     unit = (request.POST.get('unit') or 'Kg').strip()
     source_type = AbstractItem.SOURCE_SARIYA_MT if unit.upper() == 'MT' else AbstractItem.SOURCE_SARIYA_KG
     next_order = (bill.abstract_items.count() or 0) + 1
@@ -1168,8 +1432,10 @@ def steel_section_send_to_abstract(request, section_id):
 @require_POST
 def steel_row_add(request, section_id):
     sec = get_object_or_404(SteelSection, id=section_id)
+    blocked = _require_site_access(request, sec.bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
-    next_order = (sec.rows.count() or 0) + 1
     calc_nos = str(data.get('calc_nos') or '').strip()
     no_of_bars = _dec(data.get('no_of_bars'), None)
     if no_of_bars is None and calc_nos:
@@ -1177,21 +1443,27 @@ def steel_row_add(request, section_id):
     if no_of_bars is None:
         no_of_bars = Decimal('0')
 
-    dia = int(data.get('diameter') or 10)
+    try:
+        dia = int(data.get('diameter') or 10)
+    except (ValueError, TypeError):
+        dia = 10
     if dia not in STEEL_DIAMETERS:
         dia = 10
 
-    row = SteelRow.objects.create(
-        section=sec,
-        serial_no=(data.get('serial_no') or '').strip(),
-        description=(data.get('description') or '').strip(),
-        diameter=dia,
-        calc_nos=calc_nos,
-        shape=(data.get('shape') or '').strip(),
-        no_of_bars=no_of_bars,
-        cutting_length=_dec(data.get('cutting_length'), Decimal('0')),
-        order=next_order,
-    )
+    with transaction.atomic():
+        next_order = _next_order_for_insert(sec.rows, data.get('after_id'))
+        row = SteelRow.objects.create(
+            section=sec,
+            serial_no=(data.get('serial_no') or '').strip(),
+            description=(data.get('description') or '').strip(),
+            diameter=dia,
+            calc_nos=calc_nos,
+            shape=(data.get('shape') or '').strip(),
+            no_of_bars=no_of_bars,
+            cutting_length=_dec(data.get('cutting_length'), Decimal('0')),
+            is_header=_as_bool(data.get('is_header')),
+            order=next_order,
+        )
     if _is_ajax(request):
         return JsonResponse(_steel_row_json(row))
     return redirect(f"{reverse('billing:bill_detail', args=[sec.bill_id])}?tab=sariya")
@@ -1201,6 +1473,9 @@ def steel_row_add(request, section_id):
 @require_POST
 def steel_row_update(request, row_id):
     row = get_object_or_404(SteelRow, id=row_id)
+    blocked = _require_site_access(request, row.section.bill.work_site)
+    if blocked:
+        return blocked
     data = _payload(request)
 
     if 'serial_no' in data:
@@ -1226,6 +1501,8 @@ def steel_row_update(request, row_id):
         row.shape = str(data.get('shape') or '').strip()
     if 'cutting_length' in data:
         row.cutting_length = _dec(data.get('cutting_length'), Decimal('0'))
+    if 'is_header' in data:
+        row.is_header = _as_bool(data.get('is_header'))
     row.save()
 
     if _is_ajax(request):
@@ -1239,6 +1516,9 @@ def steel_row_delete(request, row_id):
     row = get_object_or_404(SteelRow, id=row_id)
     sec = row.section
     bill = sec.bill
+    blocked = _require_site_access(request, bill.work_site)
+    if blocked:
+        return blocked
     row.delete()
     if _is_ajax(request):
         sec_weights = sec.weights_by_dia
@@ -1253,6 +1533,8 @@ def steel_row_delete(request, row_id):
 
 
 def _steel_row_json(row: SteelRow) -> dict:
+    from .templatetags.billing_extras import clean_num
+
     sec = row.section
     bill = sec.bill
     row_weights = row.weights_by_dia
@@ -1262,9 +1544,18 @@ def _steel_row_json(row: SteelRow) -> dict:
         'ok': True,
         'row': {
             'id': row.id,
-            'no_of_bars': f'{row.no_of_bars:g}',
+            'serial_no': row.serial_no,
+            'description': row.description,
+            'diameter': row.diameter,
+            'calc_nos': row.calc_nos,
+            'shape': row.shape,
+            'no_of_bars': clean_num(row.no_of_bars),
+            'cutting_length': clean_num(row.cutting_length),
             'total_cutting_length': f'{row.total_cutting_length:.2f}',
             'weights': {str(d): f'{row_weights[d]:.2f}' if row_weights[d] else '' for d in STEEL_DIAMETERS},
+            'is_header': row.is_header,
+            'update_url': reverse('billing:steel_row_update', args=[row.id]),
+            'delete_url': reverse('billing:steel_row_delete', args=[row.id]),
         },
         'section_weights': {str(d): f'{sec_weights[d]:.2f}' for d in STEEL_DIAMETERS},
         'section_total': f'{sec.total_weight:.2f}',
@@ -1279,19 +1570,81 @@ def user_list(request):
         return HttpResponseForbidden('Staff access required to manage users.')
 
     User = get_user_model()
+    sites = list(WorkSite.objects.all())
     if request.method == 'POST':
         form = UserCreationForm(request.POST)
         if form.is_valid():
             new_user = form.save(commit=False)
-            new_user.is_staff = request.POST.get('is_staff') == 'on'
+            role_choice = (request.POST.get('role') or '').strip().upper()
+            is_admin = role_choice == 'ADMIN' or request.POST.get('is_staff') == 'on'
+            new_user.is_staff = is_admin
             new_user.save()
+
+            if not is_admin:
+                profile_role = (
+                    UserAccessProfile.ROLE_ENGINEER
+                    if role_choice == UserAccessProfile.ROLE_ENGINEER
+                    else UserAccessProfile.ROLE_BILLING
+                )
+                profile = UserAccessProfile.objects.create(user=new_user, role=profile_role)
+                if profile_role == UserAccessProfile.ROLE_ENGINEER:
+                    site_ids = [sid for sid in request.POST.getlist('assigned_sites') if str(sid).isdigit()]
+                    if site_ids:
+                        profile.assigned_sites.set(WorkSite.objects.filter(id__in=site_ids))
             messages.success(request, f'Created user "{new_user.username}".')
             return redirect('billing:user_list')
     else:
         form = UserCreationForm()
 
-    users = User.objects.all().order_by('-is_staff', 'username')
-    return render(request, 'billing/user_list.html', {'users': users, 'form': form})
+    users = list(
+        User.objects.select_related('access_profile')
+        .prefetch_related('access_profile__assigned_sites')
+        .order_by('-is_staff', 'username')
+    )
+    for u in users:
+        profile = getattr(u, 'access_profile', None)
+        u.assigned_site_ids = set(profile.assigned_sites.values_list('id', flat=True)) if profile else set()
+    return render(request, 'billing/user_list.html', {'users': users, 'form': form, 'sites': sites})
+
+
+@billing_login_required
+@require_POST
+def user_update_access(request, user_id):
+    if not request.user.is_staff:
+        return HttpResponseForbidden('Staff access required to manage users.')
+
+    User = get_user_model()
+    target = get_object_or_404(User, id=user_id)
+    role_choice = (request.POST.get('role') or '').strip().upper()
+
+    if target.id == request.user.id and role_choice != 'ADMIN':
+        messages.error(request, 'You cannot remove Admin access from your own active account.')
+        return redirect('billing:user_list')
+
+    if role_choice == 'ADMIN':
+        target.is_staff = True
+        target.save(update_fields=['is_staff'])
+        UserAccessProfile.objects.filter(user=target).delete()
+    else:
+        target.is_staff = False
+        target.save(update_fields=['is_staff'])
+        profile_role = (
+            UserAccessProfile.ROLE_ENGINEER
+            if role_choice == UserAccessProfile.ROLE_ENGINEER
+            else UserAccessProfile.ROLE_BILLING
+        )
+        profile, _ = UserAccessProfile.objects.update_or_create(
+            user=target,
+            defaults={'role': profile_role},
+        )
+        if profile_role == UserAccessProfile.ROLE_ENGINEER:
+            site_ids = [sid for sid in request.POST.getlist('assigned_sites') if str(sid).isdigit()]
+            profile.assigned_sites.set(WorkSite.objects.filter(id__in=site_ids))
+        else:
+            profile.assigned_sites.clear()
+
+    messages.success(request, f'Updated access permissions for "{target.username}".')
+    return redirect('billing:user_list')
 
 
 @billing_login_required
@@ -1316,6 +1669,9 @@ def user_toggle_active(request, user_id):
 @billing_login_required
 def public_site_manager(request):
     """Manage client inquiries, featured portfolio projects, and customer reviews."""
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     inquiries = ClientInquiry.objects.all()
     projects = ShowcaseProject.objects.all()
     reviews = ClientReview.objects.all()
@@ -1338,6 +1694,9 @@ def public_site_manager(request):
 @billing_login_required
 @require_POST
 def inquiry_update_status(request, inquiry_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     inquiry = get_object_or_404(ClientInquiry, id=inquiry_id)
     status = request.POST.get('status', '')
     valid_statuses = {choice[0] for choice in ClientInquiry.STATUS_CHOICES}
@@ -1351,6 +1710,9 @@ def inquiry_update_status(request, inquiry_id):
 @billing_login_required
 @require_POST
 def inquiry_delete(request, inquiry_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     inquiry = get_object_or_404(ClientInquiry, id=inquiry_id)
     name = inquiry.name
     inquiry.delete()
@@ -1361,6 +1723,9 @@ def inquiry_delete(request, inquiry_id):
 @billing_login_required
 @require_POST
 def showcase_project_add(request):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     form = ShowcaseProjectForm(request.POST)
     if form.is_valid():
         project = form.save()
@@ -1373,6 +1738,9 @@ def showcase_project_add(request):
 @billing_login_required
 @require_POST
 def showcase_project_delete(request, project_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     project = get_object_or_404(ShowcaseProject, id=project_id)
     title = project.title
     project.delete()
@@ -1383,6 +1751,9 @@ def showcase_project_delete(request, project_id):
 @billing_login_required
 @require_POST
 def client_review_add(request):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     form = ClientReviewForm(request.POST)
     if form.is_valid():
         review = form.save()
@@ -1395,6 +1766,9 @@ def client_review_add(request):
 @billing_login_required
 @require_POST
 def client_review_delete(request, review_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     review = get_object_or_404(ClientReview, id=review_id)
     name = review.client_name
     review.delete()
@@ -1450,6 +1824,9 @@ def _populate_quotation_from_rate_list(quotation: SiteQuotation, only_missing: b
 @billing_login_required
 def rate_list_manager(request):
     """View and manage the 2026 Reference Rate List (RATE_LIST_2026.xlsm)."""
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     if request.method == 'POST':
         form = RateListItemForm(request.POST)
         if form.is_valid():
@@ -1487,6 +1864,9 @@ def rate_list_manager(request):
 @billing_login_required
 @require_POST
 def rate_list_sync(request):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     ref_path = Path(settings.BASE_DIR) / 'RATE_LIST_2026.xlsm'
     count = sync_rate_list_from_reference(ref_path)
     src_label = 'RATE_LIST_2026.xlsm' if ref_path.exists() else 'default 2026 rate table'
@@ -1497,6 +1877,9 @@ def rate_list_sync(request):
 @billing_login_required
 @require_POST
 def rate_list_item_update(request, item_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     item = get_object_or_404(RateListItem, id=item_id)
     data = _payload(request)
     if 'serial_no' in data:
@@ -1522,6 +1905,9 @@ def rate_list_item_update(request, item_id):
 @billing_login_required
 @require_POST
 def rate_list_item_delete(request, item_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     item = get_object_or_404(RateListItem, id=item_id)
     desc = item.description
     item.delete()
@@ -1532,6 +1918,9 @@ def rate_list_item_delete(request, item_id):
 @billing_login_required
 def next_quotation_number_api(request):
     """Return dynamic site+year Quotation number and site defaults for the quotation form."""
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     site_id = request.GET.get('site', '').strip()
     date_str = request.GET.get('date', '').strip()
     site_name = request.GET.get('site_name', '').strip()
@@ -1565,6 +1954,9 @@ def next_quotation_number_api(request):
 
 @billing_login_required
 def quotation_list(request):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     quotations = SiteQuotation.objects.select_related('work_site', 'converted_bill').prefetch_related('items').all()
 
     query = request.GET.get('q', '').strip()
@@ -1602,6 +1994,9 @@ def quotation_list(request):
 
 @billing_login_required
 def quotation_create(request, site_id=None):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     profile = CompanyProfile.get_default()
     site = get_object_or_404(WorkSite, id=site_id) if site_id else None
     if site is None and request.GET.get('site'):
@@ -1616,20 +2011,10 @@ def quotation_create(request, site_id=None):
         'contractor_email': profile.email,
         'contractor_gstin': profile.gstin or '22FRBPM1596N1ZE',
         'quotation_date': today,
-        'valid_until': today + timedelta(days=30),
         'quotation_number': WorkSite.suggest_quotation_number(work_site=site, quotation_date=today),
         'terms_and_conditions': DEFAULT_QUOTATION_TERMS,
         'load_rate_list': True,
     }
-    if site:
-        initial.update({
-            'work_site': site.id,
-            'client_name': site.client_name,
-            'site_name': site.name,
-            'site_location': site.location,
-            'sgst_rate': site.default_sgst_rate,
-            'cgst_rate': site.default_cgst_rate,
-        })
 
     if request.method == 'POST':
         form = SiteQuotationForm(request.POST, is_edit=False)
@@ -1637,22 +2022,20 @@ def quotation_create(request, site_id=None):
             with transaction.atomic():
                 quotation = form.save(commit=False)
                 quotation.quotation_mode = SiteQuotation.MODE_RATE_LIST
-                if quotation.work_site is None:
-                    quotation.work_site = WorkSite.get_or_create_for_names(
-                        quotation.client_name, quotation.site_name
-                    )
-                    if quotation.site_location and not quotation.work_site.location:
-                        quotation.work_site.location = quotation.site_location
-                        quotation.work_site.save(update_fields=['location'])
+                quotation.valid_until = None
                 if site is not None:
+                    quotation.work_site = site
+                    quotation.client_name = site.client_name
+                    quotation.site_name = site.name
+                    quotation.site_location = site.location
                     quotation.sgst_rate = site.default_sgst_rate
                     quotation.cgst_rate = site.default_cgst_rate
-                elif quotation.work_site is not None:
-                    quotation.sgst_rate = quotation.work_site.default_sgst_rate
-                    quotation.cgst_rate = quotation.work_site.default_cgst_rate
                 if not (quotation.quotation_number or '').strip():
-                    quotation.quotation_number = quotation.work_site.suggest_next_quotation_number(
-                        quotation_date=quotation.quotation_date
+                    quotation.quotation_number = WorkSite.suggest_quotation_number(
+                        work_site=quotation.work_site,
+                        site_name=quotation.site_name,
+                        client_name=quotation.client_name,
+                        quotation_date=quotation.quotation_date,
                     )
                 quotation.save()
                 added = 0
@@ -1680,16 +2063,20 @@ def quotation_create(request, site_id=None):
 
 @billing_login_required
 def quotation_edit(request, quotation_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     quotation = get_object_or_404(SiteQuotation, id=quotation_id)
     if request.method == 'POST':
         form = SiteQuotationForm(request.POST, instance=quotation, is_edit=True)
         if form.is_valid():
             edited = form.save(commit=False)
-            if edited.work_site is None:
-                edited.work_site = WorkSite.get_or_create_for_names(edited.client_name, edited.site_name)
             if not (edited.quotation_number or '').strip():
-                edited.quotation_number = edited.work_site.suggest_next_quotation_number(
-                    quotation_date=edited.quotation_date
+                edited.quotation_number = WorkSite.suggest_quotation_number(
+                    work_site=edited.work_site,
+                    site_name=edited.site_name,
+                    client_name=edited.client_name,
+                    quotation_date=edited.quotation_date,
                 )
             edited.save()
             messages.success(request, 'Quotation header & GST settings updated.')
@@ -1706,6 +2093,9 @@ def quotation_edit(request, quotation_id):
 @billing_login_required
 @require_POST
 def quotation_delete(request, quotation_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     quotation = get_object_or_404(SiteQuotation, id=quotation_id)
     site_id = quotation.work_site_id
     label = str(quotation)
@@ -1719,6 +2109,9 @@ def quotation_delete(request, quotation_id):
 @billing_login_required
 @require_POST
 def quotation_duplicate(request, quotation_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     source = get_object_or_404(SiteQuotation, id=quotation_id)
     today = timezone.localdate()
     next_qno = (
@@ -1740,7 +2133,7 @@ def quotation_duplicate(request, quotation_id):
             site_location=source.site_location,
             quotation_number=next_qno,
             quotation_date=today,
-            valid_until=today + timedelta(days=30),
+            valid_until=None,
             subject=source.subject,
             status=SiteQuotation.STATUS_DRAFT,
             quotation_mode=source.quotation_mode,
@@ -1770,6 +2163,9 @@ def quotation_duplicate(request, quotation_id):
 
 @billing_login_required
 def quotation_detail(request, quotation_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     quotation = get_object_or_404(
         SiteQuotation.objects.select_related('work_site', 'converted_bill').prefetch_related(
             'items__rate_list_item',
@@ -1798,6 +2194,9 @@ def quotation_detail(request, quotation_id):
 
 @billing_login_required
 def quotation_print(request, quotation_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     quotation = get_object_or_404(
         SiteQuotation.objects.select_related('work_site').prefetch_related('items'),
         id=quotation_id,
@@ -1819,6 +2218,9 @@ def quotation_print(request, quotation_id):
 
 @billing_login_required
 def quotation_export_excel(request, quotation_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     quotation = get_object_or_404(
         SiteQuotation.objects.prefetch_related('items'),
         id=quotation_id,
@@ -1844,6 +2246,9 @@ def quotation_export_excel(request, quotation_id):
 @billing_login_required
 @require_POST
 def quotation_create_bill(request, quotation_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     quotation = get_object_or_404(
         SiteQuotation.objects.select_related('work_site').prefetch_related('items'),
         id=quotation_id,
@@ -1892,6 +2297,9 @@ def quotation_create_bill(request, quotation_id):
 @billing_login_required
 @require_POST
 def quotation_update_meta(request, quotation_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     quotation = get_object_or_404(SiteQuotation, id=quotation_id)
     data = _payload(request)
     if 'status' in data and data['status'] in {c[0] for c in SiteQuotation.STATUS_CHOICES}:
@@ -1912,6 +2320,9 @@ def quotation_update_meta(request, quotation_id):
 @billing_login_required
 @require_POST
 def quotation_apply_height(request, quotation_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     quotation = get_object_or_404(SiteQuotation, id=quotation_id)
     data = _payload(request)
     try:
@@ -1938,6 +2349,9 @@ def quotation_apply_height(request, quotation_id):
 @billing_login_required
 @require_POST
 def quotation_item_add(request, quotation_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     quotation = get_object_or_404(SiteQuotation, id=quotation_id)
     data = _payload(request)
 
@@ -2009,6 +2423,9 @@ def quotation_item_add(request, quotation_id):
 @billing_login_required
 @require_POST
 def quotation_item_update(request, item_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     item = get_object_or_404(QuotationItem, id=item_id)
     data = _payload(request)
 
@@ -2060,6 +2477,9 @@ def quotation_item_update(request, item_id):
 @billing_login_required
 @require_POST
 def quotation_item_delete(request, item_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     item = get_object_or_404(QuotationItem, id=item_id)
     quotation = item.quotation
     item.delete()
@@ -2380,6 +2800,9 @@ def _build_month_choices(selected_month: str = '') -> list[tuple[str, str]]:
 
 @billing_login_required
 def individual_payments_list(request):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     if request.method == 'POST':
         form = IndividualPaymentForm(request.POST)
         if form.is_valid():
@@ -2441,6 +2864,9 @@ def individual_payments_list(request):
 
 @billing_login_required
 def individual_payment_edit(request, payment_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     payment = get_object_or_404(IndividualPayment, id=payment_id)
     if request.method == 'POST':
         form = IndividualPaymentForm(request.POST, instance=payment)
@@ -2469,6 +2895,9 @@ def individual_payment_edit(request, payment_id):
 @billing_login_required
 @require_POST
 def individual_payment_delete(request, payment_id):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     payment = get_object_or_404(IndividualPayment, id=payment_id)
     label = f'{payment.person_name} (₹ {payment.amount:,.2f})'
     payment.delete()
@@ -2478,6 +2907,9 @@ def individual_payment_delete(request, payment_id):
 
 @billing_login_required
 def individual_payments_export_excel(request):
+    blocked = _require_non_engineer_or_forbidden(request)
+    if blocked:
+        return blocked
     qs, filters = _filter_individual_payments(request)
     payments = list(qs)
     company = CompanyProfile.get_default()
@@ -2508,5 +2940,538 @@ def individual_payments_export_excel(request):
     )
     resp['Content-Disposition'] = f'attachment; filename="individual_payments_{stamp}.xlsx"'
     return resp
+
+
+# ----------------- LABOUR & MACHINE SUPPLY BILLS -----------------
+
+
+def _parse_date_input(val):
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    for fmt in ('%Y-%m-%d', '%d-%m-%Y', '%d/%m/%Y'):
+        try:
+            return timezone.datetime.strptime(s, fmt).date()
+        except ValueError:
+            pass
+    return None
+
+
+def _parse_time_input(val):
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    for fmt in ('%H:%M', '%H:%M:%S', '%I:%M %p', '%I:%M%p'):
+        try:
+            return timezone.datetime.strptime(s, fmt).time()
+        except ValueError:
+            pass
+    return None
+
+
+def _supply_bill_summary_dict(sb: SupplyBill) -> dict:
+    return {
+        'total_carpenter': f'{sb.total_carpenter:g}',
+        'total_mistri': f'{sb.total_mistri:g}',
+        'total_labour': f'{sb.total_labour:g}',
+        'total_supervisor': f'{sb.total_supervisor:g}',
+        'total_manpower': f'{sb.total_manpower:g}',
+        'carpenter_rate': f'{sb.carpenter_rate:.2f}',
+        'mistri_rate': f'{sb.mistri_rate:.2f}',
+        'labour_rate': f'{sb.labour_rate:.2f}',
+        'supervisor_rate': f'{sb.supervisor_rate:.2f}',
+        'carpenter_amount': f'{sb.carpenter_amount:.2f}',
+        'mistri_amount': f'{sb.mistri_amount:.2f}',
+        'labour_amount': f'{sb.labour_amount:.2f}',
+        'supervisor_amount': f'{sb.supervisor_amount:.2f}',
+        'subtotal_amount': f'{sb.subtotal_amount:.2f}',
+        'sgst_amount': f'{sb.sgst_amount:.2f}',
+        'cgst_amount': f'{sb.cgst_amount:.2f}',
+        'grand_total': f'{sb.grand_total:.2f}',
+        'include_gst': sb.include_gst,
+        'apply_tds': sb.apply_tds,
+        'tds_amount': f'{sb.tds_amount:.2f}',
+        'net_payable': f'{sb.net_payable:.2f}',
+    }
+
+
+def _supply_item_dict(item: SupplyBillItem) -> dict:
+    from .templatetags.billing_extras import clean_num
+
+    return {
+        'id': item.id,
+        'description': item.description,
+        'work_date': item.work_date.strftime('%Y-%m-%d') if item.work_date else '',
+        'carpenter': clean_num(item.carpenter),
+        'mistri': clean_num(item.mistri),
+        'labour': clean_num(item.labour),
+        'supervisor': clean_num(item.supervisor),
+        'work_details': item.work_details,
+        'machines_used': item.machines_used,
+        'time_in': item.time_in.strftime('%H:%M') if item.time_in else '',
+        'time_out': item.time_out.strftime('%H:%M') if item.time_out else '',
+        'amount': f'{item.amount:.2f}',
+        'update_url': reverse('billing:supply_bill_item_update', args=[item.id]),
+        'delete_url': reverse('billing:supply_bill_item_delete', args=[item.id]),
+    }
+
+
+@billing_login_required
+def supply_bill_list(request):
+    is_eng = _is_engineer_user(request.user)
+    allowed_sites = _allowed_sites_queryset(request.user)
+    site_filter = request.GET.get('site', '').strip()
+    query = request.GET.get('q', '').strip()
+
+    qs = SupplyBill.objects.select_related('work_site').prefetch_related('items')
+    if is_eng:
+        qs = qs.filter(work_site__in=allowed_sites)
+    if site_filter:
+        qs = qs.filter(work_site_id=site_filter)
+    if query:
+        qs = qs.filter(
+            Q(bill_number__icontains=query)
+            | Q(client_name__icontains=query)
+            | Q(building_name__icontains=query)
+        )
+
+    supply_bills = list(qs)
+    sites = list(allowed_sites)
+    import_form = SupplyExcelImportForm()
+    if is_eng:
+        import_form.fields['work_site'].queryset = allowed_sites
+        import_form.fields['work_site'].empty_label = '-- Select Assigned Work Site --'
+    return render(
+        request,
+        'billing/supply_bill_list.html',
+        {
+            'supply_bills': supply_bills,
+            'sites': sites,
+            'site_filter': site_filter,
+            'query': query,
+            'import_form': import_form,
+        },
+    )
+
+
+@billing_login_required
+def next_supply_bill_number_api(request):
+    site_id = request.GET.get('site', '').strip()
+    date_str = request.GET.get('date', '').strip()
+    building = request.GET.get('building', '').strip()
+    client = request.GET.get('client', '').strip()
+
+    bill_date = _parse_date_input(date_str) or timezone.localdate()
+    site = WorkSite.objects.filter(id=site_id).first() if site_id else None
+    if _is_engineer_user(request.user):
+        blocked = _require_site_access(request, site)
+        if blocked:
+            return blocked
+    suggested = WorkSite.suggest_supply_bill_number(
+        work_site=site,
+        building_name=building,
+        client_name=client,
+        bill_date=bill_date,
+    )
+    payload = {'bill_number': suggested}
+    if site is not None:
+        payload['site'] = {
+            'client_name': site.client_name,
+            'building_name': site.name,
+            'sgst_rate': f'{site.default_sgst_rate:.2f}',
+            'cgst_rate': f'{site.default_cgst_rate:.2f}',
+        }
+    return JsonResponse(payload)
+
+
+@billing_login_required
+def supply_bill_create(request, site_id=None):
+    profile = CompanyProfile.get_default()
+    is_eng = _is_engineer_user(request.user)
+    allowed_sites = _allowed_sites_queryset(request.user)
+    site = get_object_or_404(WorkSite, id=site_id) if site_id else None
+    if site is None and request.GET.get('site'):
+        site = WorkSite.objects.filter(id=request.GET.get('site')).first()
+    if site is not None:
+        blocked = _require_site_access(request, site)
+        if blocked:
+            return blocked
+    elif is_eng and not allowed_sites.exists():
+        return HttpResponseForbidden('No Work Sites have been assigned to your Engineer account yet.')
+    elif is_eng and site is None and allowed_sites.count() == 1:
+        site = allowed_sites.first()
+
+    today = timezone.localdate()
+    initial = {
+        'contractor_name': profile.name,
+        'contractor_tagline': profile.tagline,
+        'contractor_address': profile.address,
+        'contractor_phone': profile.phone,
+        'contractor_email': profile.email,
+        'contractor_gstin': profile.gstin,
+        'bill_date': today,
+        'bill_number': WorkSite.suggest_supply_bill_number(work_site=site, bill_date=today),
+    }
+    if site:
+        initial.update({
+            'work_site': site.id,
+            'client_name': site.client_name,
+            'building_name': site.name,
+            'sgst_rate': site.default_sgst_rate,
+            'cgst_rate': site.default_cgst_rate,
+        })
+
+    if request.method == 'POST':
+        form = SupplyBillForm(request.POST)
+        if is_eng:
+            form.fields['work_site'].queryset = allowed_sites
+            form.fields['work_site'].required = True
+        if form.is_valid():
+            sb = form.save(commit=False)
+            if is_eng:
+                blocked = _require_site_access(request, sb.work_site)
+                if blocked:
+                    return blocked
+            elif sb.work_site is None:
+                sb.work_site = WorkSite.get_or_create_for_names(sb.client_name, sb.building_name)
+            if not (sb.bill_number or '').strip():
+                sb.bill_number = sb.work_site.suggest_next_supply_bill_number(bill_date=sb.bill_date)
+            sb.save()
+            SupplyBillItem.objects.create(
+                supply_bill=sb,
+                work_date=sb.bill_date,
+                order=1,
+            )
+            messages.success(request, f'Created Supply Bill {sb.bill_number}.')
+            return redirect('billing:supply_bill_detail', bill_id=sb.id)
+    else:
+        form = SupplyBillForm(initial=initial)
+        if is_eng:
+            form.fields['work_site'].queryset = allowed_sites
+            form.fields['work_site'].required = True
+            form.fields['work_site'].empty_label = '-- Select Assigned Work Site --'
+    return render(request, 'billing/supply_bill_form.html', {'form': form, 'is_edit': False, 'site': site})
+
+
+@billing_login_required
+def supply_bill_edit(request, bill_id):
+    sb = get_object_or_404(SupplyBill, id=bill_id)
+    blocked = _require_site_access(request, sb.work_site)
+    if blocked:
+        return blocked
+    is_eng = _is_engineer_user(request.user)
+    allowed_sites = _allowed_sites_queryset(request.user)
+    if request.method == 'POST':
+        form = SupplyBillForm(request.POST, instance=sb)
+        if is_eng:
+            form.fields['work_site'].queryset = allowed_sites
+            form.fields['work_site'].required = True
+        if form.is_valid():
+            edited = form.save(commit=False)
+            if is_eng:
+                blocked = _require_site_access(request, edited.work_site)
+                if blocked:
+                    return blocked
+            elif edited.work_site is None:
+                edited.work_site = WorkSite.get_or_create_for_names(edited.client_name, edited.building_name)
+            if not (edited.bill_number or '').strip():
+                edited.bill_number = edited.work_site.suggest_next_supply_bill_number(bill_date=edited.bill_date)
+            edited.save()
+            messages.success(request, f'Updated Supply Bill {edited.bill_number}.')
+            return redirect('billing:supply_bill_detail', bill_id=edited.id)
+    else:
+        form = SupplyBillForm(instance=sb)
+        if is_eng:
+            form.fields['work_site'].queryset = allowed_sites
+            form.fields['work_site'].required = True
+    return render(request, 'billing/supply_bill_form.html', {'form': form, 'is_edit': True, 'supply_bill': sb, 'site': sb.work_site})
+
+
+@billing_login_required
+@require_POST
+def supply_bill_duplicate(request, bill_id):
+    source = get_object_or_404(SupplyBill.objects.prefetch_related('items'), id=bill_id)
+    blocked = _require_site_access(request, source.work_site)
+    if blocked:
+        return blocked
+    target_date = timezone.localdate()
+    next_no = WorkSite.suggest_supply_bill_number(
+        work_site=source.work_site,
+        building_name=source.building_name,
+        client_name=source.client_name,
+        bill_date=target_date,
+    )
+    with transaction.atomic():
+        new_sb = SupplyBill.objects.create(
+            work_site=source.work_site,
+            contractor_name=source.contractor_name,
+            contractor_tagline=source.contractor_tagline,
+            contractor_address=source.contractor_address,
+            contractor_phone=source.contractor_phone,
+            contractor_email=source.contractor_email,
+            contractor_gstin=source.contractor_gstin,
+            client_name=source.client_name,
+            building_name=source.building_name,
+            bill_number=next_no,
+            bill_date=target_date,
+            carpenter_rate=source.carpenter_rate,
+            mistri_rate=source.mistri_rate,
+            labour_rate=source.labour_rate,
+            supervisor_rate=source.supervisor_rate,
+            sgst_rate=source.sgst_rate,
+            cgst_rate=source.cgst_rate,
+            include_gst=source.include_gst,
+            apply_tds=source.apply_tds,
+            notes=source.notes,
+        )
+        for item in source.items.all():
+            SupplyBillItem.objects.create(
+                supply_bill=new_sb,
+                description=item.description,
+                work_date=item.work_date,
+                carpenter=item.carpenter,
+                mistri=item.mistri,
+                labour=item.labour,
+                supervisor=item.supervisor,
+                work_details=item.work_details,
+                machines_used=item.machines_used,
+                time_in=item.time_in,
+                time_out=item.time_out,
+                order=item.order,
+            )
+    messages.success(request, f'Duplicated Supply Bill as "{new_sb.bill_number}".')
+    return redirect('billing:supply_bill_detail', bill_id=new_sb.id)
+
+
+@billing_login_required
+@require_POST
+def supply_bill_delete(request, bill_id):
+    sb = get_object_or_404(SupplyBill, id=bill_id)
+    blocked = _require_site_access(request, sb.work_site)
+    if blocked:
+        return blocked
+    site_id = sb.work_site_id
+    label = sb.bill_number
+    sb.delete()
+    messages.success(request, f'Deleted Supply Bill "{label}".')
+    if site_id and request.POST.get('next') == 'site':
+        return redirect('billing:work_site_detail', site_id=site_id)
+    return redirect('billing:supply_bill_list')
+
+
+@billing_login_required
+def supply_bill_detail(request, bill_id):
+    sb = get_object_or_404(SupplyBill.objects.prefetch_related('items'), id=bill_id)
+    blocked = _require_site_access(request, sb.work_site)
+    if blocked:
+        return blocked
+    return render(
+        request,
+        'billing/supply_bill_detail.html',
+        {
+            'supply_bill': sb,
+            'today_str': timezone.localdate().strftime('%Y-%m-%d'),
+        },
+    )
+
+
+@billing_login_required
+def supply_bill_print(request, bill_id):
+    sb = get_object_or_404(SupplyBill.objects.prefetch_related('items'), id=bill_id)
+    blocked = _require_site_access(request, sb.work_site)
+    if blocked:
+        return blocked
+    sheets = request.GET.get('sheets', 'all')
+    if sheets not in ('all', 'abstract', 'log'):
+        sheets = 'all'
+    paper = request.GET.get('paper', 'a4').lower()
+    if paper not in ('a4', 'letter'):
+        paper = 'a4'
+    letterpad = request.GET.get('letterpad', '0') == '1'
+    return render(
+        request,
+        'billing/supply_bill_print.html',
+        {
+            'supply_bill': sb,
+            'sheets': sheets,
+            'paper': paper,
+            'letterpad': letterpad,
+        },
+    )
+
+
+@billing_login_required
+def supply_bill_export_excel(request, bill_id):
+    sb = get_object_or_404(SupplyBill.objects.prefetch_related('items'), id=bill_id)
+    blocked = _require_site_access(request, sb.work_site)
+    if blocked:
+        return blocked
+    wb = export_supply_bill_to_workbook(sb, paper_size=request.GET.get('paper', 'a4'))
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    safe_name = re.sub(r'[^A-Za-z0-9._-]+', '_', f'{sb.client_name}_{sb.building_name}_{sb.bill_number}_Supply').strip('_')
+    resp = HttpResponse(
+        buf.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    resp['Content-Disposition'] = f'attachment; filename="{safe_name}.xlsx"'
+    return resp
+
+
+@billing_login_required
+@require_POST
+def supply_bill_import_excel(request):
+    is_eng = _is_engineer_user(request.user)
+    form = SupplyExcelImportForm(request.POST, request.FILES)
+    if is_eng:
+        form.fields['work_site'].queryset = _allowed_sites_queryset(request.user)
+        form.fields['work_site'].required = True
+    if form.is_valid():
+        work_site = form.cleaned_data.get('work_site')
+        if is_eng:
+            blocked = _require_site_access(request, work_site)
+            if blocked:
+                return blocked
+        try:
+            sb = import_supply_bill_from_workbook(request.FILES['excel_file'], work_site=work_site)
+            messages.success(
+                request,
+                f'Imported Supply Bill "{sb.bill_number}" with {sb.items.count()} entries.',
+            )
+            return redirect('billing:supply_bill_detail', bill_id=sb.id)
+        except Exception as exc:
+            messages.error(request, f'Could not parse Supply Excel file: {exc}')
+    else:
+        messages.error(request, 'Please select a valid .xlsx file.')
+    next_site = request.POST.get('work_site')
+    if next_site:
+        return redirect('billing:work_site_detail', site_id=next_site)
+    return redirect('billing:supply_bill_list')
+
+
+@billing_login_required
+@require_POST
+def supply_bill_update_rates(request, bill_id):
+    sb = get_object_or_404(SupplyBill.objects.prefetch_related('items'), id=bill_id)
+    blocked = _require_site_access(request, sb.work_site)
+    if blocked:
+        return blocked
+    data = _payload(request)
+    if 'carpenter_rate' in data:
+        sb.carpenter_rate = _dec(data.get('carpenter_rate'), Decimal('0.00'))
+    if 'mistri_rate' in data:
+        sb.mistri_rate = _dec(data.get('mistri_rate'), Decimal('0.00'))
+    if 'labour_rate' in data:
+        sb.labour_rate = _dec(data.get('labour_rate'), Decimal('0.00'))
+    if 'supervisor_rate' in data:
+        sb.supervisor_rate = _dec(data.get('supervisor_rate'), Decimal('0.00'))
+    if 'include_gst' in data:
+        sb.include_gst = _as_bool(data.get('include_gst'))
+    if 'apply_tds' in data:
+        sb.apply_tds = _as_bool(data.get('apply_tds'))
+    sb.save()
+
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'summary': _supply_bill_summary_dict(sb),
+            'item_amounts': {str(item.id): f'{item.amount:.2f}' for item in sb.items.all()},
+        })
+    return redirect('billing:supply_bill_detail', bill_id=sb.id)
+
+
+@billing_login_required
+@require_POST
+def supply_bill_item_add(request, bill_id):
+    sb = get_object_or_404(SupplyBill, id=bill_id)
+    blocked = _require_site_access(request, sb.work_site)
+    if blocked:
+        return blocked
+    data = _payload(request)
+    with transaction.atomic():
+        next_order = _next_order_for_insert(sb.items, data.get('after_id'))
+        item = SupplyBillItem.objects.create(
+            supply_bill=sb,
+            description=(data.get('description') or '').strip(),
+            work_date=_parse_date_input(data.get('work_date')),
+            carpenter=_dec(data.get('carpenter'), Decimal('0')),
+            mistri=_dec(data.get('mistri'), Decimal('0')),
+            labour=_dec(data.get('labour'), Decimal('0')),
+            supervisor=_dec(data.get('supervisor'), Decimal('0')),
+            work_details=(data.get('work_details') or '').strip(),
+            machines_used=(data.get('machines_used') or '').strip(),
+            time_in=_parse_time_input(data.get('time_in')),
+            time_out=_parse_time_input(data.get('time_out')),
+            order=next_order,
+        )
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'item': _supply_item_dict(item),
+            'summary': _supply_bill_summary_dict(sb),
+        })
+    return redirect('billing:supply_bill_detail', bill_id=sb.id)
+
+
+@billing_login_required
+@require_POST
+def supply_bill_item_update(request, item_id):
+    item = get_object_or_404(SupplyBillItem, id=item_id)
+    blocked = _require_site_access(request, item.supply_bill.work_site)
+    if blocked:
+        return blocked
+    data = _payload(request)
+
+    if 'description' in data:
+        item.description = str(data.get('description') or '').strip()
+    if 'work_date' in data:
+        item.work_date = _parse_date_input(data.get('work_date'))
+    if 'carpenter' in data:
+        item.carpenter = _dec(data.get('carpenter'), Decimal('0'))
+    if 'mistri' in data:
+        item.mistri = _dec(data.get('mistri'), Decimal('0'))
+    if 'labour' in data:
+        item.labour = _dec(data.get('labour'), Decimal('0'))
+    if 'supervisor' in data:
+        item.supervisor = _dec(data.get('supervisor'), Decimal('0'))
+    if 'work_details' in data:
+        item.work_details = str(data.get('work_details') or '').strip()
+    if 'machines_used' in data:
+        item.machines_used = str(data.get('machines_used') or '').strip()
+    if 'time_in' in data:
+        item.time_in = _parse_time_input(data.get('time_in'))
+    if 'time_out' in data:
+        item.time_out = _parse_time_input(data.get('time_out'))
+    item.save()
+
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'item': _supply_item_dict(item),
+            'summary': _supply_bill_summary_dict(item.supply_bill),
+        })
+    return redirect('billing:supply_bill_detail', bill_id=item.supply_bill_id)
+
+
+@billing_login_required
+@require_POST
+def supply_bill_item_delete(request, item_id):
+    item = get_object_or_404(SupplyBillItem, id=item_id)
+    sb = item.supply_bill
+    blocked = _require_site_access(request, sb.work_site)
+    if blocked:
+        return blocked
+    item.delete()
+    if _is_ajax(request):
+        return JsonResponse({
+            'ok': True,
+            'summary': _supply_bill_summary_dict(sb),
+        })
+    return redirect('billing:supply_bill_detail', bill_id=sb.id)
 
 

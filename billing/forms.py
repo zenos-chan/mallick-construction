@@ -9,6 +9,7 @@ from .models import (
     RateListItem,
     ShowcaseProject,
     SiteQuotation,
+    SupplyBill,
     WorkSite,
 )
 
@@ -193,13 +194,8 @@ class SiteQuotationForm(forms.ModelForm):
     class Meta:
         model = SiteQuotation
         fields = [
-            'work_site',
-            'client_name',
-            'site_name',
-            'site_location',
             'quotation_number',
             'quotation_date',
-            'valid_until',
             'subject',
             'status',
             'contractor_name',
@@ -213,7 +209,6 @@ class SiteQuotationForm(forms.ModelForm):
         ]
         widgets = {
             'quotation_date': forms.DateInput(attrs={'type': 'date'}),
-            'valid_until': forms.DateInput(attrs={'type': 'date'}),
             'contractor_address': forms.Textarea(attrs={'rows': 2}),
             'terms_and_conditions': forms.Textarea(attrs={'rows': 4}),
             'notes': forms.Textarea(attrs={'rows': 2}),
@@ -280,4 +275,66 @@ class IndividualPaymentForm(forms.ModelForm):
         if val is None or val <= 0:
             raise forms.ValidationError('Payment amount must be greater than zero.')
         return val
+
+
+class SupplyBillForm(forms.ModelForm):
+    class Meta:
+        model = SupplyBill
+        fields = [
+            'work_site',
+            'client_name',
+            'building_name',
+            'bill_number',
+            'bill_date',
+            'period_from',
+            'period_to',
+            'carpenter_rate',
+            'mistri_rate',
+            'labour_rate',
+            'supervisor_rate',
+            'sgst_rate',
+            'cgst_rate',
+            'include_gst',
+            'apply_tds',
+            'contractor_name',
+            'contractor_tagline',
+            'contractor_address',
+            'contractor_phone',
+            'contractor_email',
+            'contractor_gstin',
+            'notes',
+        ]
+        widgets = {
+            'bill_date': forms.DateInput(attrs={'type': 'date'}),
+            'period_from': forms.DateInput(attrs={'type': 'date'}),
+            'period_to': forms.DateInput(attrs={'type': 'date'}),
+            'contractor_address': forms.Textarea(attrs={'rows': 2}),
+            'notes': forms.Textarea(attrs={'rows': 2}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['bill_number'].required = False
+        self.fields['bill_number'].help_text = (
+            'Auto-generated from Work Site & Year (e.g. SITE/2026/SUP-01); edit freely or leave blank.'
+        )
+        self.fields['apply_tds'].help_text = 'Optional 1% TDS cut calculated on Supply Subtotal (before GST).'
+
+
+class SupplyExcelImportForm(forms.Form):
+    excel_file = forms.FileField(
+        label='Select Supply Sheet (.xlsx)',
+        help_text='Upload a workbook matching supply_ref.xlsx (Description, Date, Carpenter, Mistri, Labour, Supervisor, Work Details, Machines Used, Time in, Time out).',
+    )
+    work_site = forms.ModelChoiceField(
+        queryset=WorkSite.objects.all(),
+        required=False,
+        empty_label='Auto-match or create Work Site',
+    )
+
+    def clean_excel_file(self):
+        f = self.cleaned_data['excel_file']
+        if not f.name.lower().endswith('.xlsx'):
+            raise forms.ValidationError('Please upload a valid .xlsx Excel file.')
+        return f
 

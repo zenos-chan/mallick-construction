@@ -1,0 +1,319 @@
+{% extends "billing/base.html" %}
+{% load billing_extras %}
+
+{% block title %}{{ supply_bill.bill_number }} • {{ supply_bill.client_name }} — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="breadcrumb">
+  <a href="{% url 'billing:dashboard' %}">Work Sites</a>
+  <span>/</span>
+  {% if supply_bill.work_site %}
+    <a href="{% url 'billing:work_site_detail' supply_bill.work_site.id %}">{{ supply_bill.work_site.name }}</a>
+    <span>/</span>
+  {% else %}
+    <a href="{% url 'billing:supply_bill_list' %}">Supply Bills</a>
+    <span>/</span>
+  {% endif %}
+  <span>{{ supply_bill.bill_number }}</span>
+</div>
+
+<div class="card">
+  <div class="card-body" style="padding: 16px 20px;">
+    <div class="flex-row justify-between">
+      <div>
+        <div class="flex-row" style="gap: 8px; margin-bottom: 4px;">
+          <span class="pill">{{ supply_bill.bill_number }}</span>
+          <span class="pill pill-link">{{ supply_bill.bill_date|date:"d-m-Y" }}</span>
+          {% if supply_bill.period_from or supply_bill.period_to %}
+            <span class="pill">Period: {{ supply_bill.period_from|date:"d-m-Y"|default:"..." }} to {{ supply_bill.period_to|date:"d-m-Y"|default:"..." }}</span>
+          {% endif %}
+          <span class="text-muted" style="font-size: 12px;">{{ supply_bill.contractor_name }}</span>
+        </div>
+        <h1 style="margin: 0; font-size: 20px;">
+          {{ supply_bill.client_name }} — {{ supply_bill.building_name }} (Supply Bill)
+        </h1>
+        <div class="text-muted" style="font-size: 12px; margin-top: 3px;">
+          {{ supply_bill.contractor_address }} • Mob: {{ supply_bill.contractor_phone }}
+        </div>
+      </div>
+      <div class="flex-row">
+        <a href="{% url 'billing:supply_bill_edit' supply_bill.id %}" class="btn btn-sm">Edit Header / GST</a>
+        <form method="post" action="{% url 'billing:supply_bill_duplicate' supply_bill.id %}" style="margin: 0;">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-sm">Duplicate Next Supply</button>
+        </form>
+        <a href="{% url 'billing:supply_bill_print' supply_bill.id %}" class="btn btn-primary btn-sm" target="_blank">Print / PDF</a>
+        <a href="{% url 'billing:supply_bill_export_excel' supply_bill.id %}" class="btn btn-success btn-sm">Download .xlsx</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="kpi-grid">
+  <div class="kpi-card primary">
+    <div class="kpi-label">Total Manpower Shifts</div>
+    <div class="kpi-value" id="sup-kpi-manpower">{{ supply_bill.total_manpower|clean_num }}</div>
+    <div class="kpi-sub" id="sup-kpi-breakdown">
+      Carp: {{ supply_bill.total_carpenter|clean_num }} • Mistri: {{ supply_bill.total_mistri|clean_num }} • Lab: {{ supply_bill.total_labour|clean_num }} • Sup: {{ supply_bill.total_supervisor|clean_num }}
+    </div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Supply Subtotal</div>
+    <div class="kpi-value" id="sup-kpi-subtotal">₹ {{ supply_bill.subtotal_amount|inr }}</div>
+    <div class="kpi-sub">Before GST</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">GST ({{ supply_bill.sgst_rate|clean_num }}% + {{ supply_bill.cgst_rate|clean_num }}%)</div>
+    <div class="kpi-value" id="sup-kpi-gst">₹ {{ supply_bill.sgst_amount|add:supply_bill.cgst_amount|inr }}</div>
+    <div class="kpi-sub">{% if supply_bill.include_gst %}SGST + CGST{% else %}GST excluded{% endif %}</div>
+  </div>
+  <div class="kpi-card highlight">
+    <div class="kpi-label">Grand Total (₹)</div>
+    <div class="kpi-value" id="sup-kpi-grand">₹ {{ supply_bill.grand_total|inr }}</div>
+    <div class="kpi-sub" id="sup-kpi-grand-sub">
+      {% if supply_bill.apply_tds %}
+        Less 1% TDS: -₹ {{ supply_bill.tds_amount|inr }} • Net: <strong>₹ {{ supply_bill.net_payable|inr }}</strong>
+      {% else %}
+        No TDS cut
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">Manpower Shift Rates &amp; Tax Settings</h2>
+      <span class="text-muted" style="font-size: 12px;">Changes auto-save and recalculate all row &amp; bill totals immediately.</span>
+    </div>
+  </div>
+  <div class="card-body" style="padding: 12px 18px;">
+    <div id="supply-rates-bar" data-update-url="{% url 'billing:supply_bill_update_rates' supply_bill.id %}" style="display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end;">
+      <div class="form-group" style="min-width: 130px;">
+        <label>Carpenter Rate (₹)</label>
+        <input type="number" step="any" class="js-supply-rate-field" data-rate-field="carpenter_rate" value="{{ supply_bill.carpenter_rate|clean_num }}">
+      </div>
+      <div class="form-group" style="min-width: 130px;">
+        <label>Mistri Rate (₹)</label>
+        <input type="number" step="any" class="js-supply-rate-field" data-rate-field="mistri_rate" value="{{ supply_bill.mistri_rate|clean_num }}">
+      </div>
+      <div class="form-group" style="min-width: 130px;">
+        <label>Labour Rate (₹)</label>
+        <input type="number" step="any" class="js-supply-rate-field" data-rate-field="labour_rate" value="{{ supply_bill.labour_rate|clean_num }}">
+      </div>
+      <div class="form-group" style="min-width: 130px;">
+        <label>Supervisor Rate (₹)</label>
+        <input type="number" step="any" class="js-supply-rate-field" data-rate-field="supervisor_rate" value="{{ supply_bill.supervisor_rate|clean_num }}">
+      </div>
+      <label style="display: inline-flex; align-items: center; gap: 6px; padding-bottom: 8px; cursor: pointer; font-size: 13px; font-weight: 600;">
+        <input type="checkbox" class="js-supply-rate-field" data-rate-field="include_gst" {% if supply_bill.include_gst %}checked{% endif %}>
+        Include GST ({{ supply_bill.sgst_rate|clean_num }}% + {{ supply_bill.cgst_rate|clean_num }}%)
+      </label>
+      <label style="display: inline-flex; align-items: center; gap: 6px; padding-bottom: 8px; cursor: pointer; font-size: 13px; font-weight: 600;">
+        <input type="checkbox" class="js-supply-rate-field" data-rate-field="apply_tds" {% if supply_bill.apply_tds %}checked{% endif %}>
+        Less 1% TDS
+      </label>
+    </div>
+  </div>
+</div>
+
+<div class="card supply-sheet-card" data-add-row-url="{% url 'billing:supply_bill_item_add' supply_bill.id %}">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">DAILY SUPPLY SHEET (LABOUR &amp; MACHINES)</h2>
+      <span class="text-muted" style="font-size: 12px;">Click any cell to edit inline (auto-saves). Press <strong>Tab</strong> in Time Out on the last row, or hover a row and click <strong>+</strong> to insert below.</span>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th style="min-width: 160px;">Description</th>
+          <th style="width: 125px;">Date</th>
+          <th style="width: 78px;">Carpenter</th>
+          <th style="width: 70px;">Mistri</th>
+          <th style="width: 70px;">Labour</th>
+          <th style="width: 82px;">Supervisor</th>
+          <th style="min-width: 145px;">Work Details</th>
+          <th style="min-width: 160px;">Machines Used</th>
+          <th style="width: 95px;">Time In</th>
+          <th style="width: 95px;">Time Out</th>
+          <th style="width: 115px;">Amount (₹)</th>
+          <th style="width: 72px;">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in supply_bill.items.all %}
+          <tr class="supply-row" data-row-id="{{ item.id }}" data-update-url="{% url 'billing:supply_bill_item_update' item.id %}">
+            <td><input class="cell-input" data-field="description" value="{{ item.description }}" placeholder="e.g. Pre Aeration Tank"></td>
+            <td><input class="cell-input center" type="date" data-field="work_date" value="{{ item.work_date|date:'Y-m-d' }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="carpenter" value="{{ item.carpenter|clean_num }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="mistri" value="{{ item.mistri|clean_num }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="labour" value="{{ item.labour|clean_num }}"></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="supervisor" value="{{ item.supervisor|clean_num }}"></td>
+            <td><input class="cell-input" data-field="work_details" value="{{ item.work_details }}" placeholder="Work Details"></td>
+            <td><input class="cell-input" data-field="machines_used" value="{{ item.machines_used }}" placeholder="Machines Used"></td>
+            <td><input class="cell-input center" type="time" data-field="time_in" value="{{ item.time_in|time:'H:i' }}"></td>
+            <td><input class="cell-input center" type="time" data-field="time_out" value="{{ item.time_out|time:'H:i' }}"></td>
+            <td class="text-right num fw-bold supply-row-amount">₹ {{ item.amount|inr }}</td>
+            <td class="text-center row-actions-cell">
+              <div class="row-actions">
+                <button type="button" class="btn btn-xs row-add-below-btn js-row-add-below" title="Add row below" aria-label="Add row below" tabindex="-1">+</button>
+                <form method="post" action="{% url 'billing:supply_bill_item_delete' item.id %}" style="margin: 0;" class="js-supply-delete-form">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-danger btn-xs" title="Delete row" aria-label="Delete row" tabindex="-1">×</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+        {% empty %}
+          <tr class="empty-placeholder-row">
+            <td colspan="12" class="text-center text-muted" style="padding: 20px;">
+              No supply entries yet. Add one below!
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr class="total-row">
+          <td colspan="2" class="text-right">Total Shifts / Subtotal</td>
+          <td class="text-right num" id="sup-tot-carpenter">{{ supply_bill.total_carpenter|clean_num }}</td>
+          <td class="text-right num" id="sup-tot-mistri">{{ supply_bill.total_mistri|clean_num }}</td>
+          <td class="text-right num" id="sup-tot-labour">{{ supply_bill.total_labour|clean_num }}</td>
+          <td class="text-right num" id="sup-tot-supervisor">{{ supply_bill.total_supervisor|clean_num }}</td>
+          <td colspan="4" class="text-right">Subtotal:</td>
+          <td class="text-right num" id="sup-subtotal">₹ {{ supply_bill.subtotal_amount|inr }}</td>
+          <td></td>
+        </tr>
+        <tr id="sup-sgst-row" {% if not supply_bill.include_gst %}style="display: none;"{% endif %}>
+          <td colspan="10" class="text-right">S GST {{ supply_bill.sgst_rate|clean_num }}%</td>
+          <td class="text-right num" id="sup-sgst">₹ {{ supply_bill.sgst_amount|inr }}</td>
+          <td></td>
+        </tr>
+        <tr id="sup-cgst-row" {% if not supply_bill.include_gst %}style="display: none;"{% endif %}>
+          <td colspan="10" class="text-right">C GST {{ supply_bill.cgst_rate|clean_num }}%</td>
+          <td class="text-right num" id="sup-cgst">₹ {{ supply_bill.cgst_amount|inr }}</td>
+          <td></td>
+        </tr>
+        <tr class="grand-row">
+          <td colspan="10" class="text-right">Grand Total</td>
+          <td class="text-right num" id="sup-grand-total">₹ {{ supply_bill.grand_total|inr }}</td>
+          <td></td>
+        </tr>
+        <tr id="sup-tds-row" class="{% if supply_bill.apply_tds %}deduction-row{% endif %}" {% if not supply_bill.apply_tds %}style="display: none;"{% endif %}>
+          <td colspan="10" class="text-right">Less: TDS 1% (on Subtotal)</td>
+          <td class="text-right num text-danger" id="sup-tds">- ₹ {{ supply_bill.tds_amount|inr }}</td>
+          <td></td>
+        </tr>
+        <tr class="grand-row" id="sup-net-row" {% if not supply_bill.apply_tds %}style="display: none;"{% endif %}>
+          <td colspan="10" class="text-right">Net Payable (After 1% TDS)</td>
+          <td class="text-right num" id="sup-net-payable">₹ {{ supply_bill.net_payable|inr }}</td>
+          <td></td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+
+  <form method="post" action="{% url 'billing:supply_bill_item_add' supply_bill.id %}" class="inline-add-bar js-supply-add-form" data-default-date="{{ today_str }}">
+    {% csrf_token %}
+    <strong>+ Entry:</strong>
+    <input name="description" placeholder="Description" style="min-width: 150px; flex: 1;">
+    <input name="work_date" type="date" value="{{ today_str }}" style="width: 135px;">
+    <input name="carpenter" type="number" step="any" placeholder="Carp." style="width: 68px;">
+    <input name="mistri" type="number" step="any" placeholder="Mistri" style="width: 68px;">
+    <input name="labour" type="number" step="any" placeholder="Labour" style="width: 72px;">
+    <input name="supervisor" type="number" step="any" placeholder="Sup." style="width: 68px;">
+    <input name="work_details" placeholder="Work Details" style="min-width: 130px; flex: 1;">
+    <input name="machines_used" placeholder="Machines Used" style="min-width: 130px; flex: 1;">
+    <input name="time_in" type="time" title="Time In" style="width: 98px;">
+    <input name="time_out" type="time" title="Time Out" style="width: 98px;">
+    <button type="submit" class="btn btn-primary btn-sm">Add Entry</button>
+  </form>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">SUPPLY ABSTRACT — CATEGORY TOTALS &amp; RATES</h2>
+      <span class="text-muted" style="font-size: 12px;">Live summary of Total Carpenter, Mistri, Labour &amp; Supervisor shifts multiplied by defined rates (included in Print / PDF).</span>
+    </div>
+    <a href="{% url 'billing:supply_bill_print' supply_bill.id %}?sheets=abstract" class="btn btn-sm" target="_blank">Print Abstract Only</a>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th style="width: 65px;">S. No.</th>
+          <th>Section / Category</th>
+          <th style="width: 95px;">Unit</th>
+          <th style="width: 145px;">Total Qty / Shifts</th>
+          <th style="width: 145px;">Defined Rate (₹)</th>
+          <th style="width: 165px;">Amount (₹)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="text-center">1</td>
+          <td class="fw-bold">Carpenter</td>
+          <td class="text-center">Shift</td>
+          <td class="text-right num fw-bold" id="sup-abs-carpenter-qty">{{ supply_bill.total_carpenter|clean_num }}</td>
+          <td class="text-right num" id="sup-abs-carpenter-rate">₹ {{ supply_bill.carpenter_rate|inr }}</td>
+          <td class="text-right num fw-bold" id="sup-abs-carpenter-amt">₹ {{ supply_bill.carpenter_amount|inr }}</td>
+        </tr>
+        <tr>
+          <td class="text-center">2</td>
+          <td class="fw-bold">Mistri</td>
+          <td class="text-center">Shift</td>
+          <td class="text-right num fw-bold" id="sup-abs-mistri-qty">{{ supply_bill.total_mistri|clean_num }}</td>
+          <td class="text-right num" id="sup-abs-mistri-rate">₹ {{ supply_bill.mistri_rate|inr }}</td>
+          <td class="text-right num fw-bold" id="sup-abs-mistri-amt">₹ {{ supply_bill.mistri_amount|inr }}</td>
+        </tr>
+        <tr>
+          <td class="text-center">3</td>
+          <td class="fw-bold">Labour</td>
+          <td class="text-center">Shift</td>
+          <td class="text-right num fw-bold" id="sup-abs-labour-qty">{{ supply_bill.total_labour|clean_num }}</td>
+          <td class="text-right num" id="sup-abs-labour-rate">₹ {{ supply_bill.labour_rate|inr }}</td>
+          <td class="text-right num fw-bold" id="sup-abs-labour-amt">₹ {{ supply_bill.labour_amount|inr }}</td>
+        </tr>
+        <tr>
+          <td class="text-center">4</td>
+          <td class="fw-bold">Supervisor</td>
+          <td class="text-center">Shift</td>
+          <td class="text-right num fw-bold" id="sup-abs-supervisor-qty">{{ supply_bill.total_supervisor|clean_num }}</td>
+          <td class="text-right num" id="sup-abs-supervisor-rate">₹ {{ supply_bill.supervisor_rate|inr }}</td>
+          <td class="text-right num fw-bold" id="sup-abs-supervisor-amt">₹ {{ supply_bill.supervisor_amount|inr }}</td>
+        </tr>
+      </tbody>
+      <tfoot>
+        <tr class="total-row">
+          <td colspan="3" class="text-right">Total Manpower Shifts / Subtotal</td>
+          <td class="text-right num" id="sup-abs-total-manpower">{{ supply_bill.total_manpower|clean_num }}</td>
+          <td class="text-right">Subtotal:</td>
+          <td class="text-right num" id="sup-abs-subtotal">₹ {{ supply_bill.subtotal_amount|inr }}</td>
+        </tr>
+        <tr id="sup-abs-sgst-row" {% if not supply_bill.include_gst %}style="display: none;"{% endif %}>
+          <td colspan="5" class="text-right">S GST {{ supply_bill.sgst_rate|clean_num }}%</td>
+          <td class="text-right num" id="sup-abs-sgst">₹ {{ supply_bill.sgst_amount|inr }}</td>
+        </tr>
+        <tr id="sup-abs-cgst-row" {% if not supply_bill.include_gst %}style="display: none;"{% endif %}>
+          <td colspan="5" class="text-right">C GST {{ supply_bill.cgst_rate|clean_num }}%</td>
+          <td class="text-right num" id="sup-abs-cgst">₹ {{ supply_bill.cgst_amount|inr }}</td>
+        </tr>
+        <tr class="grand-row">
+          <td colspan="5" class="text-right">Grand Total</td>
+          <td class="text-right num" id="sup-abs-grand">₹ {{ supply_bill.grand_total|inr }}</td>
+        </tr>
+        <tr id="sup-abs-tds-row" class="{% if supply_bill.apply_tds %}deduction-row{% endif %}" {% if not supply_bill.apply_tds %}style="display: none;"{% endif %}>
+          <td colspan="5" class="text-right">Less: TDS 1% (on Subtotal)</td>
+          <td class="text-right num text-danger" id="sup-abs-tds">- ₹ {{ supply_bill.tds_amount|inr }}</td>
+        </tr>
+        <tr class="grand-row" id="sup-abs-net-row" {% if not supply_bill.apply_tds %}style="display: none;"{% endif %}>
+          <td colspan="5" class="text-right">Net Payable (After 1% TDS)</td>
+          <td class="text-right num" id="sup-abs-net">₹ {{ supply_bill.net_payable|inr }}</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+</div>
+{% endblock %}

@@ -21,7 +21,7 @@
     {% endif %}
   </div>
   <div class="card-body">
-    <form method="post">
+    <form method="post" id="quotation-create-form" data-site-id="{% if site %}{{ site.id }}{% endif %}">
       {% csrf_token %}
       <div class="form-grid">
         {% for field in form %}
@@ -71,14 +71,10 @@
 {% block extra_js %}
 <script>
 (function () {
-  const siteEl = document.getElementById('id_work_site');
+  const formEl = document.getElementById('quotation-create-form');
+  const siteId = formEl ? formEl.getAttribute('data-site-id') : '';
   const dateEl = document.getElementById('id_quotation_date');
   const qtnNoEl = document.getElementById('id_quotation_number');
-  const clientEl = document.getElementById('id_client_name');
-  const siteNameEl = document.getElementById('id_site_name');
-  const siteLocEl = document.getElementById('id_site_location');
-  const sgstEl = document.getElementById('id_sgst_rate');
-  const cgstEl = document.getElementById('id_cgst_rate');
   const regenBtn = document.getElementById('regen-qtn-no');
   const isEdit = {{ is_edit|yesno:"true,false" }};
 
@@ -88,12 +84,10 @@
     qtnNoEl.dataset.manualEdit = 'true';
   });
 
-  async function refreshQuotationNumber(force, syncSiteFields) {
+  async function refreshQuotationNumber(force) {
     const params = new URLSearchParams();
-    if (siteEl && siteEl.value) params.set('site', siteEl.value);
+    if (siteId) params.set('site', siteId);
     if (dateEl && dateEl.value) params.set('date', dateEl.value);
-    if (siteNameEl && siteNameEl.value) params.set('site_name', siteNameEl.value);
-    if (clientEl && clientEl.value) params.set('client', clientEl.value);
 
     const resp = await fetch("{% url 'billing:next_quotation_number_api' %}?" + params.toString(), {
       headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
@@ -104,24 +98,13 @@
       qtnNoEl.value = data.quotation_number;
       if (force) delete qtnNoEl.dataset.manualEdit;
     }
-    if (syncSiteFields && data.site) {
-      if (clientEl) clientEl.value = data.site.client_name;
-      if (siteNameEl) siteNameEl.value = data.site.site_name;
-      if (siteLocEl) siteLocEl.value = data.site.site_location || '';
-      if (sgstEl) sgstEl.value = data.site.sgst_rate;
-      if (cgstEl) cgstEl.value = data.site.cgst_rate;
-    }
   }
 
-  if (!isEdit) {
-    if (siteEl) siteEl.addEventListener('change', () => refreshQuotationNumber(false, true));
-    if (dateEl) dateEl.addEventListener('change', () => refreshQuotationNumber(false, false));
-    if (siteNameEl) siteNameEl.addEventListener('change', () => {
-      if (!siteEl || !siteEl.value) refreshQuotationNumber(false, false);
-    });
+  if (!isEdit && dateEl) {
+    dateEl.addEventListener('change', () => refreshQuotationNumber(false));
   }
   if (regenBtn) {
-    regenBtn.addEventListener('click', () => refreshQuotationNumber(true, false));
+    regenBtn.addEventListener('click', () => refreshQuotationNumber(true));
   }
 })();
 </script>

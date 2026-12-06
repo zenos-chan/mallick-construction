@@ -62,3 +62,11 @@ def clean_num(value):
         return s
     except (InvalidOperation, ValueError):
         return str(value)
+
+
+@register.filter
+def is_engineer(user) -> bool:
+    if not user or not getattr(user, 'is_authenticated', False) or getattr(user, 'is_staff', False):
+        return False
+    profile = getattr(user, 'access_profile', None)
+    return bool(profile and profile.role == 'ENGINEER')

@@ -85,7 +85,7 @@
 <div class="tabs">
   <a href="?tab=abstract" class="tab-btn {% if active_tab == 'abstract' %}active{% endif %}">
     1. ABSTRACT SHEET
-    <span class="tab-badge">{{ bill.abstract_items.count }}</span>
+    <span class="tab-badge" id="tab-badge-abstract">{{ bill.abstract_items.count }}</span>
   </a>
   <a href="?tab=measurement" class="tab-btn {% if active_tab == 'measurement' %}active{% endif %}">
     2. MEASUREMENT SHEET
@@ -98,7 +98,28 @@
 </div>
 
 {% if active_tab == 'abstract' %}
-<div class="card">
+<div class="card abstract-sheet-card" data-add-row-url="{% url 'billing:abstract_item_add' bill.id %}">
+  <template id="abstract-source-selects-template">
+    <div style="display: flex; flex-direction: column; gap: 4px;">
+      <select class="cell-select" data-field="source_type">
+        {% for val, label in source_choices %}
+          <option value="{{ val }}">{{ label }}</option>
+        {% endfor %}
+      </select>
+      <select class="cell-select" data-field="measurement_section">
+        <option value="">-- Select Measurement Section --</option>
+        {% for sec in bill.measurement_sections.all %}
+          <option value="{{ sec.id }}">{{ sec.title }} ({{ sec.total_quantity|num2 }})</option>
+        {% endfor %}
+      </select>
+      <select class="cell-select" data-field="steel_section">
+        <option value="">All Steel Sections ({{ bill.total_steel_weight_kg|num2 }} kg)</option>
+        {% for ssec in bill.steel_sections.all %}
+          <option value="{{ ssec.id }}">{{ ssec.serial_no }}. {{ ssec.title }} ({{ ssec.total_weight|num2 }} kg)</option>
+        {% endfor %}
+      </select>
+    </div>
+  </template>
   <div class="card-header">
     <div>
       <h2 class="card-title">ABSTRACT SHEET</h2>
@@ -118,12 +139,12 @@
           <th style="width: 120px;">RATE (₹)</th>
           <th style="width: 150px;">AMOUNT (₹)</th>
           <th style="width: 150px;">REMARK</th>
-          <th style="width: 55px;">Del</th>
+          <th style="width: 72px;">Actions</th>
         </tr>
       </thead>
       <tbody>
         {% for item in bill.abstract_items.all %}
-          <tr class="abstract-row" data-update-url="{% url 'billing:abstract_item_update' item.id %}">
+          <tr class="abstract-row" data-row-id="{{ item.id }}" data-update-url="{% url 'billing:abstract_item_update' item.id %}">
             <td><input class="cell-input center" data-field="serial_no" value="{{ item.serial_no }}"></td>
             <td><input class="cell-input" data-field="description" value="{{ item.description }}"></td>
             <td><input class="cell-input center" data-field="unit" value="{{ item.unit }}" placeholder="Sq.ft"></td>
@@ -161,15 +182,18 @@
             </td>
             <td class="text-right num fw-bold abs-amount">₹ {{ item.amount|inr }}</td>
             <td><input class="cell-input" data-field="remark" value="{{ item.remark }}"></td>
-            <td class="text-center">
-              <form method="post" action="{% url 'billing:abstract_item_delete' item.id %}" style="margin: 0;" onsubmit="return confirm('Remove this item?');">
-                {% csrf_token %}
-                <button type="submit" class="btn btn-danger btn-xs">×</button>
-              </form>
+            <td class="text-center row-actions-cell">
+              <div class="row-actions">
+                <button type="button" class="btn btn-xs row-add-below-btn js-row-add-below" title="Add row below" aria-label="Add row below" tabindex="-1">+</button>
+                <form method="post" action="{% url 'billing:abstract_item_delete' item.id %}" style="margin: 0;" class="js-abs-delete-form">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-danger btn-xs" title="Delete row" aria-label="Delete row" tabindex="-1">×</button>
+                </form>
+              </div>
             </td>
           </tr>
         {% empty %}
-          <tr>
+          <tr class="empty-placeholder-row">
             <td colspan="9" class="text-center text-muted" style="padding: 20px;">
               No items in Abstract Sheet yet. Add one below or send a section from Measurement / Sariya!
             </td>
@@ -305,26 +329,31 @@
           <th style="width: 105px;">Height</th>
           <th style="width: 125px;">Quantity</th>
           <th style="width: 140px;">Remark</th>
-          <th style="width: 50px;">Del</th>
+          <th style="width: 94px;">Actions</th>
         </tr>
       </thead>
       <tbody>
         {% for row in sec.rows.all %}
-          <tr class="measurement-row {% if row.quantity < 0 %}deduction-row{% endif %}" data-update-url="{% url 'billing:measurement_row_update' row.id %}">
+          <tr class="measurement-row {% if row.is_header %}is-header-row{% elif row.quantity < 0 %}deduction-row{% endif %}" data-row-id="{{ row.id }}" data-update-url="{% url 'billing:measurement_row_update' row.id %}">
             <td><input class="cell-input center" data-field="serial_no" value="{{ row.serial_no }}"></td>
             <td><input class="cell-input" data-field="particulars" value="{{ row.particulars }}"></td>
-            <td><input class="cell-input num" type="number" step="any" data-field="nos_1" value="{{ row.nos_1|clean_num }}"></td>
-            <td><input class="cell-input num" type="number" step="any" data-field="nos_2" value="{{ row.nos_2|clean_num }}"></td>
-            <td><input class="cell-input num" type="number" step="any" data-field="length" value="{{ row.length|clean_num }}"></td>
-            <td><input class="cell-input num" type="number" step="any" data-field="breadth" value="{{ row.breadth|clean_num }}"></td>
-            <td><input class="cell-input num" type="number" step="any" data-field="height" value="{{ row.height|clean_num }}"></td>
-            <td class="text-right num fw-bold meas-qty">{{ row.quantity|inr }}</td>
+            <td><input class="cell-input num" type="number" step="any" data-field="nos_1" value="{{ row.nos_1|clean_num }}" {% if row.is_header %}tabindex="-1"{% endif %}></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="nos_2" value="{{ row.nos_2|clean_num }}" {% if row.is_header %}tabindex="-1"{% endif %}></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="length" value="{{ row.length|clean_num }}" {% if row.is_header %}tabindex="-1"{% endif %}></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="breadth" value="{{ row.breadth|clean_num }}" {% if row.is_header %}tabindex="-1"{% endif %}></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="height" value="{{ row.height|clean_num }}" {% if row.is_header %}tabindex="-1"{% endif %}></td>
+            <td class="text-right num fw-bold meas-qty">{% if row.is_header %}<span class="header-row-badge">HEADER</span>{% else %}{{ row.quantity|inr }}{% endif %}</td>
             <td><input class="cell-input" data-field="remark" value="{{ row.remark }}"></td>
-            <td class="text-center">
-              <form method="post" action="{% url 'billing:measurement_row_delete' row.id %}" style="margin: 0;" class="js-meas-delete-form">
-                {% csrf_token %}
-                <button type="submit" class="btn btn-danger btn-xs" tabindex="-1">×</button>
-              </form>
+            <td class="text-center row-actions-cell">
+              <div class="row-actions">
+                <input type="checkbox" data-field="is_header" style="display: none;" {% if row.is_header %}checked{% endif %}>
+                <button type="button" class="btn btn-xs row-header-toggle-btn js-row-toggle-header {% if row.is_header %}is-active{% endif %}" title="Toggle header row" aria-label="Toggle header row" aria-pressed="{{ row.is_header|yesno:'true,false' }}" tabindex="-1">H</button>
+                <button type="button" class="btn btn-xs row-add-below-btn js-row-add-below" title="Add row below" aria-label="Add row below" tabindex="-1">+</button>
+                <form method="post" action="{% url 'billing:measurement_row_delete' row.id %}" style="margin: 0;" class="js-meas-delete-form">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-danger btn-xs" title="Delete row" aria-label="Delete row" tabindex="-1">×</button>
+                </form>
+              </div>
             </td>
           </tr>
         {% endfor %}
@@ -348,6 +377,9 @@
     <input name="breadth" type="number" step="any" placeholder="Breadth" style="width: 95px;">
     <input name="height" type="number" step="any" placeholder="Height" style="width: 95px;">
     <input name="remark" placeholder="Remark" style="width: 120px;">
+    <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer;" title="Add as a group header row">
+      <input type="checkbox" name="is_header" value="1" class="js-add-header-toggle"> Header
+    </label>
     <button type="submit" class="btn btn-primary btn-sm">Add Row</button>
   </form>
 </div>
@@ -378,10 +410,15 @@
 
 {% for sec in bill.steel_sections.all %}
 {% with sec_weights=sec.weights_by_dia %}
-<div class="card steel-section-card">
+<div class="card steel-section-card" data-add-row-url="{% url 'billing:steel_row_add' sec.id %}" data-steel-diameters="{{ steel_diameters|join:',' }}">
   <div class="card-header">
     <div class="flex-row" style="gap: 10px;">
-      <span class="pill pill-steel">{{ sec.serial_no }}. {{ sec.title }}</span>
+      <span class="pill pill-steel">Section {{ sec.serial_no }}</span>
+      <form method="post" action="{% url 'billing:steel_section_update' sec.id %}" class="flex-row" style="margin: 0; gap: 6px;">
+        {% csrf_token %}
+        <input name="title" value="{{ sec.title }}" required style="font-weight: 700; font-size: 14px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 5px; min-width: 220px;">
+        <button type="submit" class="btn btn-xs">Rename</button>
+      </form>
       <span class="fw-bold sec-total-weight">{{ sec.total_weight|inr }} kg</span>
     </div>
     <div class="flex-row" style="gap: 6px;">
@@ -416,37 +453,42 @@
           {% for dia in steel_diameters %}
             <th style="width: 75px;">{{ dia }} mm</th>
           {% endfor %}
-          <th style="width: 44px;">Del</th>
+          <th style="width: 90px;">Actions</th>
         </tr>
       </thead>
       <tbody>
         {% for row in sec.rows.all %}
           {% with row_weights=row.weights_by_dia %}
-          <tr class="steel-row" data-update-url="{% url 'billing:steel_row_update' row.id %}">
+          <tr class="steel-row {% if row.is_header %}is-header-row{% endif %}" data-row-id="{{ row.id }}" data-update-url="{% url 'billing:steel_row_update' row.id %}">
             <td><input class="cell-input center" data-field="serial_no" value="{{ row.serial_no }}"></td>
             <td><input class="cell-input" data-field="description" value="{{ row.description }}"></td>
             <td>
-              <select class="cell-select" data-field="diameter">
+              <select class="cell-select" data-field="diameter" {% if row.is_header %}tabindex="-1"{% endif %}>
                 {% for dia in steel_diameters %}
                   <option value="{{ dia }}" {% if row.diameter == dia %}selected{% endif %}>{{ dia }}</option>
                 {% endfor %}
               </select>
             </td>
-            <td><input class="cell-input center" data-field="calc_nos" value="{{ row.calc_nos }}"></td>
-            <td><input class="cell-input center" data-field="shape" value="{{ row.shape }}"></td>
-            <td><input class="cell-input num" type="number" step="any" data-field="no_of_bars" value="{{ row.no_of_bars|clean_num }}"></td>
-            <td><input class="cell-input num" type="number" step="any" data-field="cutting_length" value="{{ row.cutting_length|clean_num }}"></td>
-            <td class="text-right num fw-bold steel-total-cl">{{ row.total_cutting_length|inr }}</td>
+            <td><input class="cell-input center" data-field="calc_nos" value="{{ row.calc_nos }}" {% if row.is_header %}tabindex="-1"{% endif %}></td>
+            <td><input class="cell-input center" data-field="shape" value="{{ row.shape }}" {% if row.is_header %}tabindex="-1"{% endif %}></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="no_of_bars" value="{{ row.no_of_bars|clean_num }}" {% if row.is_header %}tabindex="-1"{% endif %}></td>
+            <td><input class="cell-input num" type="number" step="any" data-field="cutting_length" value="{{ row.cutting_length|clean_num }}" {% if row.is_header %}tabindex="-1"{% endif %}></td>
+            <td class="text-right num fw-bold steel-total-cl">{% if row.is_header %}<span class="header-row-badge">HEADER</span>{% else %}{{ row.total_cutting_length|inr }}{% endif %}</td>
             {% for dia in steel_diameters %}
               {% with w=row_weights|get_item:dia %}
-                <td class="text-right num steel-w-{{ dia }}">{% if w %}{{ w|inr }}{% endif %}</td>
+                <td class="text-right num steel-w-{{ dia }}">{% if not row.is_header and w %}{{ w|inr }}{% endif %}</td>
               {% endwith %}
             {% endfor %}
-            <td class="text-center">
-              <form method="post" action="{% url 'billing:steel_row_delete' row.id %}" style="margin: 0;">
-                {% csrf_token %}
-                <button type="submit" class="btn btn-danger btn-xs">×</button>
-              </form>
+            <td class="text-center row-actions-cell">
+              <div class="row-actions">
+                <input type="checkbox" data-field="is_header" style="display: none;" {% if row.is_header %}checked{% endif %}>
+                <button type="button" class="btn btn-xs row-header-toggle-btn js-row-toggle-header {% if row.is_header %}is-active{% endif %}" title="Toggle header row" aria-label="Toggle header row" aria-pressed="{{ row.is_header|yesno:'true,false' }}" tabindex="-1">H</button>
+                <button type="button" class="btn btn-xs row-add-below-btn js-row-add-below" title="Add row below" aria-label="Add row below" tabindex="-1">+</button>
+                <form method="post" action="{% url 'billing:steel_row_delete' row.id %}" style="margin: 0;" class="js-steel-delete-form">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-danger btn-xs" title="Delete row" aria-label="Delete row" tabindex="-1">×</button>
+                </form>
+              </div>
             </td>
           </tr>
           {% endwith %}
@@ -463,7 +505,7 @@
       </tfoot>
     </table>
   </div>
-  <form method="post" action="{% url 'billing:steel_row_add' sec.id %}" class="inline-add-bar">
+  <form method="post" action="{% url 'billing:steel_row_add' sec.id %}" class="inline-add-bar js-steel-add-form">
     {% csrf_token %}
     <strong>+ Bar Row:</strong>
     <input name="description" placeholder="Description (e.g. Column Vertical, Ring)" style="min-width: 170px; flex: 1;">
@@ -476,6 +518,9 @@
     <input name="shape" placeholder="Shape" style="width: 70px;">
     <input name="no_of_bars" class="add-no-bars" type="number" step="any" placeholder="No. Bar" style="width: 90px;" required>
     <input name="cutting_length" type="number" step="any" placeholder="Cutting Len" style="width: 105px;" required>
+    <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer;" title="Add as a group header row">
+      <input type="checkbox" name="is_header" value="1" class="js-add-header-toggle"> Header
+    </label>
     <button type="submit" class="btn btn-primary btn-sm">Add Bar Row</button>
   </form>
 </div>
@@ -509,7 +554,7 @@
           {% for dia in steel_diameters %}
             <td class="text-right num" id="bill-w-{{ dia }}">{{ bill.steel_weights_by_dia|get_item:dia|inr }}</td>
           {% endfor %}
-          <td class="text-right num">{{ bill.total_steel_weight_kg|inr }}</td>
+          <td class="text-right num" id="bill-w-total">{{ bill.total_steel_weight_kg|inr }}</td>
         </tr>
       </tbody>
     </table>

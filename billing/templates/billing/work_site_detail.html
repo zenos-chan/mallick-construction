@@ -25,12 +25,15 @@
         {% if site.notes %}<div class="text-muted" style="font-size: 12px; margin-top: 4px;">{{ site.notes }}</div>{% endif %}
       </div>
       <div class="flex-row">
-        <a href="{% url 'billing:work_site_edit' site.id %}" class="btn btn-sm">Edit Site</a>
-        <form method="post" action="{% url 'billing:work_site_delete' site.id %}" style="margin: 0;" onsubmit="return confirm('Delete Work Site {{ site.name|escapejs }}? Existing bills will be preserved as unassigned.');">
-          {% csrf_token %}
-          <button type="submit" class="btn btn-danger btn-sm">Delete Site</button>
-        </form>
-        <a href="{% url 'billing:site_quotation_create' site.id %}" class="btn btn-primary btn-sm">+ Quote {{ suggested_quotation_no }}</a>
+        {% if not user|is_engineer %}
+          <a href="{% url 'billing:work_site_edit' site.id %}" class="btn btn-sm">Edit Site</a>
+          <form method="post" action="{% url 'billing:work_site_delete' site.id %}" style="margin: 0;" onsubmit="return confirm('Delete Work Site {{ site.name|escapejs }}? Existing bills will be preserved as unassigned.');">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-danger btn-sm">Delete Site</button>
+          </form>
+          <a href="{% url 'billing:site_quotation_create' site.id %}" class="btn btn-primary btn-sm">+ Quote {{ suggested_quotation_no }}</a>
+        {% endif %}
+        <a href="{% url 'billing:site_supply_bill_create' site.id %}" class="btn btn-success btn-sm">+ Supply {{ suggested_supply_bill_no }}</a>
         <a href="{% url 'billing:site_bill_create' site.id %}" class="btn btn-accent">+ Add {{ suggested_bill_no }}</a>
       </div>
     </div>
@@ -127,6 +130,7 @@
   </div>
 </div>
 
+{% if not user|is_engineer %}
 <div class="card">
   <div class="card-header">
     <div>
@@ -184,6 +188,78 @@
           <tr>
             <td colspan="6" class="text-center text-muted" style="padding: 24px;">
               No quotations for this site yet. Click <strong>+ New Site Quotation</strong> above to generate one from the 2026 Rate List.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">Supply Bills (Labour &amp; Machines) for {{ site.name }} ({{ supply_bills|length }})</h2>
+      <span class="text-muted" style="font-size: 12px;">Daily Carpenter, Mistri, Labour, Supervisor &amp; Machine logs (supply_ref.xlsx format)</span>
+    </div>
+    <div class="flex-row" style="gap: 8px;">
+      <form method="post" action="{% url 'billing:supply_bill_import_excel' %}" enctype="multipart/form-data" class="flex-row" style="margin: 0;">
+        {% csrf_token %}
+        <input type="hidden" name="work_site" value="{{ site.id }}">
+        <input type="file" name="excel_file" accept=".xlsx" required style="font-size: 12px;">
+        <button type="submit" class="btn btn-primary btn-xs">Import Supply .xlsx</button>
+      </form>
+      <a href="{% url 'billing:site_supply_bill_create' site.id %}" class="btn btn-success btn-xs">+ New Supply Bill</a>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th>Supply Bill No.</th>
+          <th>Date</th>
+          <th>Entries</th>
+          <th>Manpower Shifts</th>
+          <th>Subtotal (₹)</th>
+          <th>Grand Total (₹)</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for sb in supply_bills %}
+          <tr>
+            <td class="fw-bold">
+              <a href="{% url 'billing:supply_bill_detail' sb.id %}" style="color: var(--primary); text-decoration: none;">
+                {{ sb.bill_number }}
+              </a>
+            </td>
+            <td class="text-center">{{ sb.bill_date|date:"d-m-Y" }}</td>
+            <td class="text-center">{{ sb.items.count }}</td>
+            <td class="text-center num">{{ sb.total_manpower|clean_num }}</td>
+            <td class="text-right num">₹ {{ sb.subtotal_amount|inr }}</td>
+            <td class="text-right num fw-bold">₹ {{ sb.grand_total|inr }}</td>
+            <td>
+              <div class="flex-row" style="gap: 5px; justify-content: center;">
+                <a href="{% url 'billing:supply_bill_detail' sb.id %}" class="btn btn-primary btn-xs">Open</a>
+                <a href="{% url 'billing:supply_bill_print' sb.id %}" class="btn btn-xs" target="_blank">Print</a>
+                <a href="{% url 'billing:supply_bill_export_excel' sb.id %}" class="btn btn-success btn-xs">.xlsx</a>
+                <form method="post" action="{% url 'billing:supply_bill_duplicate' sb.id %}" style="margin: 0;">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-xs">Next Supply</button>
+                </form>
+                <form method="post" action="{% url 'billing:supply_bill_delete' sb.id %}" style="margin: 0;" onsubmit="return confirm('Delete {{ sb.bill_number|escapejs }}?');">
+                  {% csrf_token %}
+                  <input type="hidden" name="next" value="site">
+                  <button type="submit" class="btn btn-danger btn-xs">Del</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="7" class="text-center text-muted" style="padding: 24px;">
+              No Supply Bills for this site yet. Click <strong>+ New Supply Bill</strong> above or import a supply <code>.xlsx</code> file.
             </td>
           </tr>
         {% endfor %}

@@ -3,6 +3,7 @@ import operator
 import re
 from decimal import Decimal, ROUND_HALF_UP
 
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -160,6 +161,10 @@ class WorkSite(models.Model):
     def latest_bill(self):
         return self.bills.order_by('-bill_date', '-id').first()
 
+    @property
+    def total_supply_billed(self) -> Decimal:
+        return sum((sb.grand_total for sb in self.supply_bills.all()), Decimal('0.00'))
+
     def get_site_prefix(self) -> str:
         """Return a short uppercase site code for dynamic R.A. Bill numbering."""
         if self.site_code and self.site_code.strip():
@@ -219,6 +224,16 @@ class WorkSite(models.Model):
             doc_date=target_date,
         )
 
+    def suggest_next_supply_bill_number(self, bill_date=None) -> str:
+        """Generate dynamic site+year Supply Bill number like 'RW-02/2026/SUP-01'."""
+        target_date = bill_date or timezone.localdate()
+        return self._suggest_next_doc_number(
+            self.supply_bills.filter(bill_date__year=target_date.year),
+            doc_field='bill_number',
+            tag='SUP',
+            doc_date=target_date,
+        )
+
     @classmethod
     def _suggest_fallback_doc_number(cls, tag: str, site_label: str = '', client_name: str = '', doc_date=None) -> str:
         year = (doc_date or timezone.localdate()).year
@@ -237,6 +252,12 @@ class WorkSite(models.Model):
         if work_site is not None:
             return work_site.suggest_next_quotation_number(quotation_date=quotation_date)
         return cls._suggest_fallback_doc_number('QTN', site_name, client_name, quotation_date)
+
+    @classmethod
+    def suggest_supply_bill_number(cls, work_site=None, building_name: str = '', client_name: str = '', bill_date=None) -> str:
+        if work_site is not None:
+            return work_site.suggest_next_supply_bill_number(bill_date=bill_date)
+        return cls._suggest_fallback_doc_number('SUP', building_name, client_name, bill_date)
 
     @classmethod
     def get_or_create_for_names(cls, client_name: str, building_name: str) -> 'WorkSite':
@@ -385,6 +406,7 @@ class MeasurementRow(models.Model):
     breadth = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
     height = models.DecimalField(max_digits=12, decimal_places=4, null=True, blank=True)
     remark = models.CharField(max_length=250, blank=True, default='')
+    is_header = models.BooleanField(default=False)
     order = models.PositiveIntegerField(default=0)
 
     class Meta:
@@ -395,6 +417,8 @@ class MeasurementRow(models.Model):
 
     @property
     def quantity(self) -> Decimal:
+        if self.is_header:
+            return Decimal('0')
         values = (self.nos_1, self.nos_2, self.length, self.breadth, self.height)
         if all(v is None for v in values):
             return Decimal('0')
@@ -445,6 +469,7 @@ class SteelRow(models.Model):
     shape = models.CharField(max_length=100, blank=True, default='')
     no_of_bars = models.DecimalField('No. Bar', max_digits=12, decimal_places=3, default=Decimal('0'))
     cutting_length = models.DecimalField('Cutting Length', max_digits=12, decimal_places=4, default=Decimal('0'))
+    is_header = models.BooleanField(default=False)
     order = models.PositiveIntegerField(default=0)
 
     class Meta:
@@ -462,6 +487,8 @@ class SteelRow(models.Model):
 
     @property
     def total_cutting_length(self) -> Decimal:
+        if self.is_header:
+            return Decimal('0')
         bars = self.no_of_bars or Decimal('0')
         cl = self.cutting_length or Decimal('0')
         return bars * cl
@@ -725,8 +752,8 @@ class SiteQuotation(models.Model):
     contractor_email = models.CharField(max_length=150, default='parikshitmallickxxx@gmail.com')
     contractor_gstin = models.CharField(max_length=50, blank=True, default='22FRBPM1596N1ZE')
 
-    client_name = models.CharField('Client / Company Name', max_length=200)
-    site_name = models.CharField('Work Site / Building Name', max_length=200)
+    client_name = models.CharField('Client / Company Name', max_length=200, blank=True, default='')
+    site_name = models.CharField('Work Site / Building Name', max_length=200, blank=True, default='')
     site_location = models.CharField('Site Location', max_length=300, blank=True, default='')
     quotation_number = models.CharField('Quotation No.', max_length=100, blank=True, default='')
     quotation_date = models.DateField(default=timezone.localdate)
@@ -895,4 +922,212 @@ class IndividualPayment(models.Model):
 
     def __str__(self) -> str:
         return f'{self.person_name} — ₹{self.amount} on {self.payment_date}'
+
+
+class SupplyBill(models.Model):
+    """A site-wise Labour & Machine Supply Bill (matching supply_ref.xlsx log + manpower rates & GST)."""
+
+    work_site = models.ForeignKey(
+        WorkSite,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='supply_bills',
+        verbose_name='Work Site',
+    )
+    contractor_name = models.CharField(max_length=200, default='MALLICK CONSTRUCTION')
+    contractor_tagline = models.CharField(max_length=200, default='Contractor')
+    contractor_address = models.CharField(
+        max_length=350,
+        default='Mana, word no. 15 Block -18, H No. 152, Mana Camp, Raipur Chhattisgarh 492005',
+    )
+    contractor_phone = models.CharField(max_length=100, default='8085407804, 7797775199')
+    contractor_email = models.CharField(max_length=150, default='Parikshitmallicxxx@gamil.com')
+    contractor_gstin = models.CharField(max_length=50, blank=True, default='')
+
+    client_name = models.CharField('Name of the Company', max_length=200)
+    building_name = models.CharField('Building / Work Site', max_length=200)
+    bill_number = models.CharField('Supply Bill No.', max_length=100, blank=True, default='')
+    bill_date = models.DateField(default=timezone.localdate)
+    period_from = models.DateField('Period From', null=True, blank=True)
+    period_to = models.DateField('Period To', null=True, blank=True)
+
+    carpenter_rate = models.DecimalField('Carpenter Rate (₹/shift)', max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    mistri_rate = models.DecimalField('Mistri Rate (₹/shift)', max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    labour_rate = models.DecimalField('Labour Rate (₹/shift)', max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    supervisor_rate = models.DecimalField('Supervisor Rate (₹/shift)', max_digits=10, decimal_places=2, default=Decimal('0.00'))
+
+    sgst_rate = models.DecimalField('S GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))
+    cgst_rate = models.DecimalField('C GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))
+    include_gst = models.BooleanField('Include GST (SGST + CGST)', default=True)
+    apply_tds = models.BooleanField('Deduct 1% TDS', default=False)
+    notes = models.TextField(blank=True, default='')
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    TDS_RATE = Decimal('1.00')
+
+    class Meta:
+        ordering = ['-bill_date', '-id']
+
+    def save(self, *args, **kwargs):
+        if not (self.bill_number or '').strip():
+            self.bill_number = WorkSite.suggest_supply_bill_number(
+                work_site=self.work_site,
+                building_name=self.building_name,
+                client_name=self.client_name,
+                bill_date=self.bill_date,
+            )
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f'{self.client_name} — {self.building_name} ({self.bill_number})'
+
+    @property
+    def total_carpenter(self) -> Decimal:
+        return sum((item.carpenter or Decimal('0') for item in self.items.all()), Decimal('0'))
+
+    @property
+    def total_mistri(self) -> Decimal:
+        return sum((item.mistri or Decimal('0') for item in self.items.all()), Decimal('0'))
+
+    @property
+    def total_labour(self) -> Decimal:
+        return sum((item.labour or Decimal('0') for item in self.items.all()), Decimal('0'))
+
+    @property
+    def total_supervisor(self) -> Decimal:
+        return sum((item.supervisor or Decimal('0') for item in self.items.all()), Decimal('0'))
+
+    @property
+    def total_manpower(self) -> Decimal:
+        return self.total_carpenter + self.total_mistri + self.total_labour + self.total_supervisor
+
+    @property
+    def carpenter_amount(self) -> Decimal:
+        return quantize_2(self.total_carpenter * (self.carpenter_rate or Decimal('0')))
+
+    @property
+    def mistri_amount(self) -> Decimal:
+        return quantize_2(self.total_mistri * (self.mistri_rate or Decimal('0')))
+
+    @property
+    def labour_amount(self) -> Decimal:
+        return quantize_2(self.total_labour * (self.labour_rate or Decimal('0')))
+
+    @property
+    def supervisor_amount(self) -> Decimal:
+        return quantize_2(self.total_supervisor * (self.supervisor_rate or Decimal('0')))
+
+    @property
+    def subtotal_amount(self) -> Decimal:
+        return quantize_2(
+            self.carpenter_amount
+            + self.mistri_amount
+            + self.labour_amount
+            + self.supervisor_amount
+        )
+
+    @property
+    def sgst_amount(self) -> Decimal:
+        if not self.include_gst:
+            return Decimal('0.00')
+        return quantize_2((self.subtotal_amount * self.sgst_rate) / Decimal('100'))
+
+    @property
+    def cgst_amount(self) -> Decimal:
+        if not self.include_gst:
+            return Decimal('0.00')
+        return quantize_2((self.subtotal_amount * self.cgst_rate) / Decimal('100'))
+
+    @property
+    def grand_total(self) -> Decimal:
+        return self.subtotal_amount + self.sgst_amount + self.cgst_amount
+
+    @property
+    def tds_amount(self) -> Decimal:
+        if not self.apply_tds:
+            return Decimal('0.00')
+        return quantize_2((self.subtotal_amount * self.TDS_RATE) / Decimal('100'))
+
+    @property
+    def net_payable(self) -> Decimal:
+        return self.grand_total - self.tds_amount
+
+
+class SupplyBillItem(models.Model):
+    """A single daily/activity labour & machine supply entry on a SupplyBill."""
+
+    supply_bill = models.ForeignKey(SupplyBill, on_delete=models.CASCADE, related_name='items')
+    description = models.CharField('Description', max_length=250, blank=True, default='')
+    work_date = models.DateField('Date', null=True, blank=True)
+    carpenter = models.DecimalField('Carpenter', max_digits=8, decimal_places=2, default=Decimal('0'))
+    mistri = models.DecimalField('Mistri', max_digits=8, decimal_places=2, default=Decimal('0'))
+    labour = models.DecimalField('Labour', max_digits=8, decimal_places=2, default=Decimal('0'))
+    supervisor = models.DecimalField('Supervisor', max_digits=8, decimal_places=2, default=Decimal('0'))
+    work_details = models.CharField('Work Details', max_length=300, blank=True, default='')
+    machines_used = models.CharField('Machines Used', max_length=300, blank=True, default='')
+    time_in = models.TimeField('Time In', null=True, blank=True)
+    time_out = models.TimeField('Time Out', null=True, blank=True)
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self) -> str:
+        return f'{self.description or "Supply Entry"} ({self.work_date or "-"})'
+
+    @property
+    def total_workers(self) -> Decimal:
+        return (
+            (self.carpenter or Decimal('0'))
+            + (self.mistri or Decimal('0'))
+            + (self.labour or Decimal('0'))
+            + (self.supervisor or Decimal('0'))
+        )
+
+    @property
+    def manpower_amount(self) -> Decimal:
+        sb = self.supply_bill
+        return quantize_2(
+            (self.carpenter or Decimal('0')) * (sb.carpenter_rate or Decimal('0'))
+            + (self.mistri or Decimal('0')) * (sb.mistri_rate or Decimal('0'))
+            + (self.labour or Decimal('0')) * (sb.labour_rate or Decimal('0'))
+            + (self.supervisor or Decimal('0')) * (sb.supervisor_rate or Decimal('0'))
+        )
+
+    @property
+    def amount(self) -> Decimal:
+        return self.manpower_amount
+
+
+class UserAccessProfile(models.Model):
+    """Role and assigned WorkSite permissions for team users (e.g., Engineer)."""
+
+    ROLE_BILLING = 'BILLING'
+    ROLE_ENGINEER = 'ENGINEER'
+    ROLE_CHOICES = [
+        (ROLE_BILLING, 'Billing User (All Sites)'),
+        (ROLE_ENGINEER, 'Engineer (Assigned Sites Only)'),
+    ]
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='access_profile',
+    )
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=ROLE_BILLING)
+    assigned_sites = models.ManyToManyField(
+        WorkSite,
+        blank=True,
+        related_name='assigned_engineers',
+    )
+
+    class Meta:
+        verbose_name = 'User Access Profile'
+        verbose_name_plural = 'User Access Profiles'
+
+    def __str__(self) -> str:
+        return f'{self.user.username} ({self.get_role_display()})'
 

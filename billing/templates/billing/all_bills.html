@@ -12,7 +12,9 @@
     </p>
   </div>
   <div class="flex-row">
-    <a href="{% url 'billing:work_site_create' %}" class="btn">+ New Work Site</a>
+    {% if not user|is_engineer %}
+      <a href="{% url 'billing:work_site_create' %}" class="btn">+ New Work Site</a>
+    {% endif %}
     <a href="{% url 'billing:bill_create' %}" class="btn btn-accent">+ New R.A. Bill</a>
   </div>
 </div>

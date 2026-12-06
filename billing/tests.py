@@ -29,6 +29,9 @@ from .models import (
     SiteQuotation,
     SteelRow,
     SteelSection,
+    SupplyBill,
+    SupplyBillItem,
+    UserAccessProfile,
     WorkSite,
     parse_calc_nos,
 )
@@ -674,15 +677,16 @@ class SiteQuotationTests(TestCase):
         self.assertEqual(api_resp.status_code, 200)
         self.assertEqual(api_resp.json()['quotation_number'], 'RLH-01/2026/QTN-01')
 
+        # Create quotation form omits client info, work site, and valid_until
+        qtn_form_page = self.client.get(reverse('billing:quotation_create'))
+        self.assertNotContains(qtn_form_page, 'id_client_name')
+        self.assertNotContains(qtn_form_page, 'id_work_site')
+        self.assertNotContains(qtn_form_page, 'id_valid_until')
+
         # Create quotation with pre-loaded 2026 rate list (per-unit rates, no quantities/totals)
         resp = self.client.post(reverse('billing:site_quotation_create', args=[site.id]), {
-            'work_site': site.id,
-            'client_name': site.client_name,
-            'site_name': site.name,
-            'site_location': site.location,
             'quotation_number': '',
             'quotation_date': '2026-11-28',
-            'valid_until': '2026-12-28',
             'subject': 'Quotation for Warehouse RCC & Brick Work',
             'status': SiteQuotation.STATUS_DRAFT,
             'contractor_name': 'MALLICK CONSTRUCTION',
@@ -696,6 +700,7 @@ class SiteQuotationTests(TestCase):
         })
         self.assertEqual(resp.status_code, 302)
         qtn = SiteQuotation.objects.get(work_site=site)
+        self.assertIsNone(qtn.valid_until)
         self.assertEqual(qtn.quotation_number, 'RLH-01/2026/QTN-01')
         self.assertEqual(qtn.quotation_mode, SiteQuotation.MODE_RATE_LIST)
         self.assertEqual(qtn.items.count(), 12)
@@ -737,13 +742,14 @@ class SiteQuotationTests(TestCase):
         self.assertContains(print_resp, '22FRBPM1596N1ZE')
         self.assertContains(print_resp, 'Rate / Unit')
         self.assertNotContains(print_resp, 'Estimated Grand Total')
+        self.assertNotContains(print_resp, 'Valid Till:')
 
         xlsx_resp = self.client.get(reverse('billing:quotation_export_excel', args=[qtn.id]))
         self.assertEqual(xlsx_resp.status_code, 200)
         wb = export_quotation_to_workbook(qtn)
         ws = wb['QUOTATION']
-        self.assertEqual(ws['E9'].value, 'Rate / Unit (₹)')
-        self.assertEqual(ws['E10'].value, 3360.0)
+        self.assertEqual(ws['E8'].value, 'Rate / Unit (₹)')
+        self.assertEqual(ws['E9'].value, 3360.0)
 
         # Convert Quotation -> R.A. Bill
         conv_resp = self.client.post(reverse('billing:quotation_create_bill', args=[qtn.id]))
@@ -1201,3 +1207,456 @@ class SiteQuotationTests(TestCase):
         del_resp = self.client.post(reverse('billing:individual_payment_delete', args=[p_edit.id]))
         self.assertRedirects(del_resp, reverse('billing:individual_payments'))
         self.assertEqual(IndividualPayment.objects.count(), 2)
+
+    def test_insert_row_below_ordering_and_templates(self):
+        bill = Bill.objects.create(client_name='Row Client', building_name='Block B')
+
+        # 1. Abstract: create 2 items (with duplicate order to verify normalization), insert after 1st
+        a1 = AbstractItem.objects.create(bill=bill, serial_no='1', description='Excavation', order=1)
+        a2 = AbstractItem.objects.create(bill=bill, serial_no='2', description='PCC', order=1)
+
+        abs_resp = self.client.post(
+            reverse('billing:abstract_item_add', args=[bill.id]),
+            data=json.dumps({'after_id': a1.id, 'description': ''}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(abs_resp.status_code, 200)
+        abs_data = abs_resp.json()
+        self.assertTrue(abs_data['ok'])
+        self.assertEqual(abs_data['item']['description'], '')
+        self.assertTrue(abs_data['item']['update_url'].endswith('/update/'))
+        self.assertTrue(abs_data['item']['delete_url'].endswith('/delete/'))
+        a_mid_id = abs_data['item']['id']
+        self.assertEqual(
+            list(bill.abstract_items.values_list('id', flat=True)),
+            [a1.id, a_mid_id, a2.id],
+        )
+
+        # 2. Measurement: create 2 rows, insert after 1st
+        msec = MeasurementSection.objects.create(bill=bill, serial_no=1, title='Slab', order=1)
+        m1 = MeasurementRow.objects.create(section=msec, serial_no='1', particulars='Main', order=1)
+        m2 = MeasurementRow.objects.create(section=msec, serial_no='2', particulars='Edge', order=2)
+
+        meas_resp = self.client.post(
+            reverse('billing:measurement_row_add', args=[msec.id]),
+            data=json.dumps({'after_id': m1.id, 'nos_1': '1', 'nos_2': '1'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(meas_resp.status_code, 200)
+        m_mid_id = meas_resp.json()['row']['id']
+        self.assertEqual(
+            list(msec.rows.values_list('id', flat=True)),
+            [m1.id, m_mid_id, m2.id],
+        )
+
+        # 3. Sariya: create 2 rows, insert after 1st, check full JSON fields
+        ssec = SteelSection.objects.create(bill=bill, serial_no=1, title='Steel 1', order=1)
+        s1 = SteelRow.objects.create(
+            section=ssec, serial_no='1', description='Main Bar', diameter=12,
+            no_of_bars=Decimal('10'), cutting_length=Decimal('3'), order=1,
+        )
+        s2 = SteelRow.objects.create(
+            section=ssec, serial_no='2', description='Dist Bar', diameter=10,
+            no_of_bars=Decimal('8'), cutting_length=Decimal('2'), order=2,
+        )
+
+        steel_resp = self.client.post(
+            reverse('billing:steel_row_add', args=[ssec.id]),
+            data=json.dumps({'after_id': s1.id, 'diameter': '12'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(steel_resp.status_code, 200)
+        steel_data = steel_resp.json()
+        self.assertEqual(steel_data['row']['diameter'], 12)
+        self.assertTrue(steel_data['row']['update_url'].endswith('/update/'))
+        self.assertTrue(steel_data['row']['delete_url'].endswith('/delete/'))
+        s_mid_id = steel_data['row']['id']
+        self.assertEqual(
+            list(ssec.rows.values_list('id', flat=True)),
+            [s1.id, s_mid_id, s2.id],
+        )
+
+        # 4. Verify rendered tabs contain hover '+' buttons, row ids, and add-row URLs
+        for tab in ('abstract', 'measurement', 'sariya'):
+            page = self.client.get(reverse('billing:bill_detail', args=[bill.id]) + f'?tab={tab}')
+            self.assertEqual(page.status_code, 200)
+            self.assertContains(page, 'js-row-add-below')
+            self.assertContains(page, 'data-add-row-url=')
+            self.assertContains(page, 'data-row-id=')
+
+        # 5. Verify Sariya section rename form & endpoint
+        sariya_page = self.client.get(reverse('billing:bill_detail', args=[bill.id]) + '?tab=sariya')
+        self.assertContains(sariya_page, reverse('billing:steel_section_update', args=[ssec.id]))
+        rename_resp = self.client.post(
+            reverse('billing:steel_section_update', args=[ssec.id]),
+            {'title': 'Steel 7.2 Renamed'},
+        )
+        self.assertRedirects(rename_resp, reverse('billing:bill_detail', args=[bill.id]) + '?tab=sariya')
+        ssec.refresh_from_db()
+        self.assertEqual(ssec.title, 'Steel 7.2 Renamed')
+
+    def test_sariya_initial_empty_row_and_optional_header_rows(self):
+        bill = Bill.objects.create(client_name='Header Client', building_name='Tower H')
+
+        # Adding a Sariya section creates an initial empty row
+        self.client.post(reverse('billing:steel_section_add', args=[bill.id]), {'title': 'Columns'})
+        ssec = bill.steel_sections.get(title='Columns')
+        self.assertEqual(ssec.rows.count(), 1)
+        init_row = ssec.rows.first()
+        self.assertEqual(init_row.description, '')
+        self.assertEqual(init_row.weight, Decimal('0'))
+
+        # Toggle initial Sariya row to header via AJAX, even if bars/len exist -> 0 weight
+        upd_s = self.client.post(
+            reverse('billing:steel_row_update', args=[init_row.id]),
+            data=json.dumps({
+                'description': 'C1 to C4',
+                'no_of_bars': '10',
+                'cutting_length': '4',
+                'is_header': True,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(upd_s.status_code, 200)
+        self.assertTrue(upd_s.json()['row']['is_header'])
+        self.assertEqual(upd_s.json()['row']['total_cutting_length'], '0.00')
+        self.assertEqual(upd_s.json()['section_total'], '0.00')
+
+        # Add a normal Sariya item row under the header
+        add_s = self.client.post(
+            reverse('billing:steel_row_add', args=[ssec.id]),
+            data=json.dumps({
+                'description': 'Main Bar',
+                'diameter': '12',
+                'no_of_bars': '10',
+                'cutting_length': '2',
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(add_s.status_code, 200)
+        self.assertFalse(add_s.json()['row']['is_header'])
+        self.assertEqual(add_s.json()['section_total'], '17.80')
+
+        # Measurement: add section (has initial row), mark it header, add item under it
+        self.client.post(reverse('billing:measurement_section_add', args=[bill.id]), {'title': 'Slab'})
+        msec = bill.measurement_sections.get(title='Slab')
+        m_hdr = msec.rows.first()
+        upd_m = self.client.post(
+            reverse('billing:measurement_row_update', args=[m_hdr.id]),
+            data=json.dumps({'particulars': 'Ground Floor', 'is_header': True}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(upd_m.status_code, 200)
+        self.assertTrue(upd_m.json()['row']['is_header'])
+        self.assertEqual(upd_m.json()['row']['quantity'], '0.00')
+        self.assertEqual(upd_m.json()['section_total'], '0.00')
+
+        add_m = self.client.post(
+            reverse('billing:measurement_row_add', args=[msec.id]),
+            data=json.dumps({'particulars': 'Bay 1', 'nos_1': '2', 'nos_2': '1', 'length': '10', 'breadth': '5'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(add_m.status_code, 200)
+        self.assertEqual(add_m.json()['section_total'], '100.00')
+
+        # Toggle header row back to normal -> previous values still intact
+        upd_m_off = self.client.post(
+            reverse('billing:measurement_row_update', args=[m_hdr.id]),
+            data=json.dumps({'is_header': False}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertFalse(upd_m_off.json()['row']['is_header'])
+        self.assertEqual(upd_m_off.json()['section_total'], '101.00')
+        # Turn header back on for Print & Excel checks
+        self.client.post(
+            reverse('billing:measurement_row_update', args=[m_hdr.id]),
+            data=json.dumps({'is_header': True}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+
+        # Detail & Print views render header rows properly
+        for tab in ('measurement', 'sariya'):
+            resp = self.client.get(reverse('billing:bill_detail', args=[bill.id]) + f'?tab={tab}')
+            self.assertContains(resp, 'js-row-toggle-header')
+            self.assertContains(resp, 'is-header-row')
+        print_resp = self.client.get(reverse('billing:bill_print', args=[bill.id]) + '?sheets=all')
+        self.assertContains(print_resp, 'subhead-bg')
+        self.assertContains(print_resp, 'Ground Floor')
+        self.assertContains(print_resp, 'C1 to C4')
+
+        # Excel export omits formulas on header rows while keeping item formulas
+        wb = export_bill_to_workbook(bill)
+        ws_meas = wb['MEASUREMENT']
+        self.assertEqual(ws_meas['B11'].value, 'Ground Floor')
+        self.assertIsNone(ws_meas['H11'].value)
+        self.assertEqual(ws_meas['H12'].value, '=PRODUCT(C12:G12)')
+        ws_sar = wb['SARIYA']
+        self.assertEqual(ws_sar['B7'].value, 'C1 to C4')
+        self.assertIsNone(ws_sar['H7'].value)
+        self.assertEqual(ws_sar['H8'].value, '=F8*G8')
+
+        # Copy/Paste measurement section & Duplicate bill preserve is_header
+        self.client.post(reverse('billing:measurement_section_copy', args=[msec.id]))
+        self.client.post(reverse('billing:measurement_section_paste', args=[bill.id]))
+        pasted_sec = bill.measurement_sections.order_by('-id').first()
+        self.assertTrue(pasted_sec.rows.order_by('order', 'id').first().is_header)
+
+        self.client.post(reverse('billing:bill_duplicate', args=[bill.id]))
+        dup = Bill.objects.filter(client_name='Header Client').exclude(id=bill.id).get()
+        self.assertTrue(dup.steel_sections.first().rows.order_by('order', 'id').first().is_header)
+
+    def test_supply_bill_workflow_import_export_and_rates(self):
+        import datetime
+
+        site = WorkSite.objects.create(
+            name='ETP Plant Phase 1',
+            site_code='ETP-01',
+            client_name='Aquaplast',
+            default_sgst_rate=Decimal('9.00'),
+            default_cgst_rate=Decimal('9.00'),
+        )
+        self.assertEqual(site.suggest_next_supply_bill_number(datetime.date(2026, 10, 2)), 'ETP-01/2026/SUP-01')
+
+        # 1. Import supply_ref.xlsx directly onto the WorkSite
+        ref_supply_path = Path(settings.BASE_DIR) / 'supply_ref.xlsx'
+        with ref_supply_path.open('rb') as f:
+            imp_resp = self.client.post(
+                reverse('billing:supply_bill_import_excel'),
+                {'work_site': site.id, 'excel_file': f},
+            )
+        self.assertEqual(imp_resp.status_code, 302)
+        sb = SupplyBill.objects.get(work_site=site)
+        self.assertIn('/SUP-01', sb.bill_number)
+        self.assertEqual(sb.items.count(), 1)
+        row1 = sb.items.first()
+        self.assertEqual(row1.description, 'Pre Areation Tank')
+        self.assertEqual(row1.work_date, datetime.date(2026, 10, 2))
+        self.assertEqual(row1.carpenter, Decimal('0'))
+        self.assertEqual(row1.mistri, Decimal('1'))
+        self.assertEqual(row1.labour, Decimal('1'))
+        self.assertEqual(row1.supervisor, Decimal('1'))
+        self.assertEqual(row1.work_details, 'Breaking')
+        self.assertEqual(row1.machines_used, 'Breaking Machine NOS 1')
+        self.assertEqual(row1.time_in, datetime.time(8, 0))
+        self.assertEqual(row1.time_out, datetime.time(5, 0))
+
+        # 2. Update manpower shift rates + TDS via AJAX
+        rate_resp = self.client.post(
+            reverse('billing:supply_bill_update_rates', args=[sb.id]),
+            data=json.dumps({
+                'carpenter_rate': '900',
+                'mistri_rate': '800',
+                'labour_rate': '600',
+                'supervisor_rate': '1000',
+                'include_gst': True,
+                'apply_tds': True,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(rate_resp.status_code, 200)
+        rdata = rate_resp.json()
+        # 1*800 + 1*600 + 1*1000 = 2400.00; GST 18% = 432.00; Grand = 2832.00; TDS 1% = 24.00; Net = 2808.00
+        self.assertEqual(rdata['summary']['subtotal_amount'], '2400.00')
+        self.assertEqual(rdata['summary']['grand_total'], '2832.00')
+        self.assertEqual(rdata['summary']['tds_amount'], '24.00')
+        self.assertEqual(rdata['summary']['net_payable'], '2808.00')
+        self.assertEqual(rdata['item_amounts'][str(row1.id)], '2400.00')
+
+        # 3. Add a 2nd row, then insert a row below row1 using after_id
+        add2 = self.client.post(
+            reverse('billing:supply_bill_item_add', args=[sb.id]),
+            data=json.dumps({'description': 'Curing', 'labour': '2'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        row2_id = add2.json()['item']['id']
+
+        add_mid = self.client.post(
+            reverse('billing:supply_bill_item_add', args=[sb.id]),
+            data=json.dumps({'after_id': row1.id, 'description': 'Shuttering', 'carpenter': '2'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        mid_id = add_mid.json()['item']['id']
+        self.assertEqual(list(sb.items.values_list('id', flat=True)), [row1.id, mid_id, row2_id])
+
+        # 4. Site page, list page, detail page, print, and Excel export/re-import
+        self.assertContains(self.client.get(reverse('billing:work_site_detail', args=[site.id])), sb.bill_number)
+        self.assertContains(self.client.get(reverse('billing:supply_bill_list')), sb.bill_number)
+        detail_resp = self.client.get(reverse('billing:supply_bill_detail', args=[sb.id]))
+        self.assertContains(detail_resp, 'Pre Areation Tank')
+        self.assertContains(detail_resp, 'SUPPLY ABSTRACT')
+        self.assertContains(detail_resp, 'sup-abs-carpenter-qty')
+        self.assertNotContains(detail_resp, 'Machine ₹')
+
+        print_resp = self.client.get(reverse('billing:supply_bill_print', args=[sb.id]))
+        self.assertEqual(print_resp.status_code, 200)
+        self.assertContains(print_resp, 'ABSTRACT SHEET — LABOUR &amp; MACHINE SUPPLY')
+        self.assertContains(print_resp, 'Carpenter')
+        self.assertContains(print_resp, 'Mistri')
+        self.assertContains(print_resp, 'Labour')
+        self.assertContains(print_resp, 'Supervisor')
+        self.assertContains(print_resp, '1,800.00')  # 2 carpenters * 900
+        self.assertNotContains(print_resp, 'Machine ₹')
+
+        xlsx_resp = self.client.get(reverse('billing:supply_bill_export_excel', args=[sb.id]))
+        self.assertEqual(xlsx_resp.status_code, 200)
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_resp.content))
+        self.assertEqual(wb.sheetnames, ['ABSTRACT', 'SUPPLY BILL'])
+        ws_abs = wb['ABSTRACT']
+        self.assertEqual(ws_abs['B8'].value, 'Carpenter')
+        self.assertEqual(ws_abs['F8'].value, '=D8*E8')
+        ws = wb['SUPPLY BILL']
+        self.assertEqual(ws['B8'].value, 'Pre Areation Tank')
+        self.assertIn('=SUM(', str(ws['L11'].value))
+
+        # 5. Create new Supply Bill via site view -> automatically adds 1 empty row & SUP-02
+        create_resp = self.client.post(
+            reverse('billing:site_supply_bill_create', args=[site.id]),
+            {
+                'work_site': site.id,
+                'client_name': site.client_name,
+                'building_name': site.name,
+                'bill_date': '2026-10-05',
+                'carpenter_rate': '0.00',
+                'mistri_rate': '0.00',
+                'labour_rate': '0.00',
+                'supervisor_rate': '0.00',
+                'sgst_rate': '9.00',
+                'cgst_rate': '9.00',
+                'contractor_name': 'MALLICK CONSTRUCTION',
+                'contractor_tagline': 'Contractor',
+                'contractor_address': 'Raipur',
+                'contractor_phone': '8085407804',
+                'contractor_email': 'test@example.com',
+            },
+        )
+        self.assertEqual(create_resp.status_code, 302)
+        sb2 = site.supply_bills.exclude(id=sb.id).get()
+        self.assertIn('/SUP-02', sb2.bill_number)
+        self.assertEqual(sb2.items.count(), 1)
+
+        # 6. Duplicate Supply Bill -> SUP-03 with copied items
+        self.client.post(reverse('billing:supply_bill_duplicate', args=[sb.id]))
+        self.assertEqual(site.supply_bills.count(), 3)
+
+    def test_engineer_user_role_assigned_sites_only_and_bill_editing(self):
+        User = get_user_model()
+        admin = User.objects.create_user(username='boss_admin', password='MallickSecurePassword#2026', is_staff=True)
+        site1 = WorkSite.objects.create(name='Assigned Site Alpha', site_code='AL-1', client_name='Alpha Corp')
+        site2 = WorkSite.objects.create(name='Restricted Site Beta', site_code='BT-1', client_name='Beta Corp')
+
+        b1 = Bill.objects.create(work_site=site1, client_name='Alpha Corp', building_name='Alpha Tower')
+        abs1 = AbstractItem.objects.create(bill=b1, serial_no='1', description='PCC', manual_quantity=Decimal('10'), rate=Decimal('100'))
+        sb1 = SupplyBill.objects.create(work_site=site1, client_name='Alpha Corp', building_name='Alpha Tower')
+
+        b2 = Bill.objects.create(work_site=site2, client_name='Beta Corp', building_name='Beta Tower')
+        abs2 = AbstractItem.objects.create(bill=b2, serial_no='1', description='RCC', manual_quantity=Decimal('5'), rate=Decimal('200'))
+        sb2 = SupplyBill.objects.create(work_site=site2, client_name='Beta Corp', building_name='Beta Tower')
+
+        # 1. Admin creates an Engineer assigned ONLY to site1
+        self.client.force_login(admin)
+        create_resp = self.client.post(reverse('billing:user_list'), {
+            'username': 'eng_rahul',
+            'password1': 'EngineerSecurePass#2026',
+            'password2': 'EngineerSecurePass#2026',
+            'role': UserAccessProfile.ROLE_ENGINEER,
+            'assigned_sites': [str(site1.id)],
+        })
+        self.assertRedirects(create_resp, reverse('billing:user_list'))
+        eng = User.objects.get(username='eng_rahul')
+        self.assertFalse(eng.is_staff)
+        self.assertEqual(eng.access_profile.role, UserAccessProfile.ROLE_ENGINEER)
+        self.assertEqual(list(eng.access_profile.assigned_sites.values_list('id', flat=True)), [site1.id])
+
+        # 2. Engineer signs in via login form
+        self.client.logout()
+        login_resp = self.client.post(reverse('login'), {'username': 'eng_rahul', 'password': 'EngineerSecurePass#2026'})
+        self.assertRedirects(login_resp, reverse('billing:dashboard'))
+
+        # Dashboard & lists show site1 ONLY
+        dash = self.client.get(reverse('billing:dashboard'))
+        self.assertEqual(dash.status_code, 200)
+        self.assertContains(dash, 'Assigned Site Alpha')
+        self.assertNotContains(dash, 'Restricted Site Beta')
+
+        bills_page = self.client.get(reverse('billing:all_bills'))
+        self.assertContains(bills_page, b1.bill_number)
+        self.assertNotContains(bills_page, b2.bill_number)
+
+        sup_page = self.client.get(reverse('billing:supply_bill_list'))
+        self.assertContains(sup_page, sb1.bill_number)
+        self.assertNotContains(sup_page, sb2.bill_number)
+
+        # 3. Engineer CAN access & edit bills on assigned site1
+        self.assertEqual(self.client.get(reverse('billing:work_site_detail', args=[site1.id])).status_code, 200)
+        self.assertEqual(self.client.get(reverse('billing:bill_detail', args=[b1.id])).status_code, 200)
+        self.assertEqual(self.client.get(reverse('billing:supply_bill_detail', args=[sb1.id])).status_code, 200)
+
+        upd_abs = self.client.post(
+            reverse('billing:abstract_item_update', args=[abs1.id]),
+            data=json.dumps({'rate': '250'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(upd_abs.status_code, 200)
+        self.assertEqual(upd_abs.json()['item']['amount'], '2500.00')
+
+        add_abs = self.client.post(
+            reverse('billing:abstract_item_add', args=[b1.id]),
+            data=json.dumps({'description': 'Brickwork', 'manual_quantity': '20', 'rate': '50'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(add_abs.status_code, 200)
+
+        # 4. Engineer is blocked (403) from site2 & its bills/supply bills
+        self.assertEqual(self.client.get(reverse('billing:work_site_detail', args=[site2.id])).status_code, 403)
+        self.assertEqual(self.client.get(reverse('billing:bill_detail', args=[b2.id])).status_code, 403)
+        self.assertEqual(self.client.get(reverse('billing:bill_edit', args=[b2.id])).status_code, 403)
+        self.assertEqual(self.client.get(reverse('billing:supply_bill_detail', args=[sb2.id])).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                reverse('billing:abstract_item_update', args=[abs2.id]),
+                data=json.dumps({'rate': '999'}),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            ).status_code,
+            403,
+        )
+        abs2.refresh_from_db()
+        self.assertEqual(abs2.rate, Decimal('200'))
+
+        # 5. Engineer is blocked (403) from admin / company-wide pages
+        for restricted_url in [
+            reverse('billing:work_site_create'),
+            reverse('billing:work_site_edit', args=[site1.id]),
+            reverse('billing:user_list'),
+            reverse('billing:rate_list_manager'),
+            reverse('billing:quotation_list'),
+            reverse('billing:individual_payments'),
+            reverse('billing:public_site_manager'),
+            reverse('billing:company_settings'),
+            reverse('billing:database_backup'),
+        ]:
+            self.assertEqual(self.client.get(restricted_url).status_code, 403, f'{restricted_url} was not 403 for engineer')
+
+        # 6. Admin updates eng_rahul's assigned sites to include site2 -> now eng_rahul can access site2
+        self.client.force_login(admin)
+        self.client.post(reverse('billing:user_update_access', args=[eng.id]), {
+            'role': UserAccessProfile.ROLE_ENGINEER,
+            'assigned_sites': [str(site1.id), str(site2.id)],
+        })
+        self.client.force_login(eng)
+        self.assertEqual(self.client.get(reverse('billing:work_site_detail', args=[site2.id])).status_code, 200)
+        self.assertEqual(self.client.get(reverse('billing:bill_detail', args=[b2.id])).status_code, 200)

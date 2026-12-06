@@ -15,16 +15,23 @@
     {% if new_inquiries_count %}
       <a href="{% url 'billing:public_site_manager' %}" class="btn btn-primary">{{ new_inquiries_count }} New Client Inquir{{ new_inquiries_count|pluralize:"y,ies" }}</a>
     {% endif %}
-    <form method="post" action="{% url 'billing:bill_load_reference' %}" style="margin: 0;">
-      {% csrf_token %}
-      <button type="submit" class="btn">Load Reference Bill (AQ_RA_2)</button>
-    </form>
+    {% if not user|is_engineer %}
+      <form method="post" action="{% url 'billing:bill_load_reference' %}" style="margin: 0;">
+        {% csrf_token %}
+        <button type="submit" class="btn">Load Reference Bill (AQ_RA_2)</button>
+      </form>
+    {% endif %}
     {% if user.is_staff %}
       <a href="{% url 'billing:database_backup_bundle' %}" class="btn" title="One-click download of full database backup (.zip) to your local device">⬇ Backup DB</a>
     {% endif %}
-    <a href="{% url 'billing:quotation_create' %}" class="btn">+ New Quotation</a>
+    {% if not user|is_engineer %}
+      <a href="{% url 'billing:quotation_create' %}" class="btn">+ New Quotation</a>
+    {% endif %}
+    <a href="{% url 'billing:supply_bill_create' %}" class="btn">+ New Supply Bill</a>
     <a href="{% url 'billing:bill_create' %}" class="btn">+ New Bill</a>
-    <a href="{% url 'billing:work_site_create' %}" class="btn btn-accent">+ New Work Site</a>
+    {% if not user|is_engineer %}
+      <a href="{% url 'billing:work_site_create' %}" class="btn btn-accent">+ New Work Site</a>
+    {% endif %}
   </div>
 </div>
 
@@ -50,8 +57,8 @@
       {% csrf_token %}
       <input type="file" name="excel_file" accept=".xlsx" required style="font-size: 12px;">
       <div class="flex-row" style="gap: 6px;">
-        <select name="work_site" style="padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; font-size: 12px; flex: 1;">
-          <option value="">Auto-match / create site</option>
+        <select name="work_site" {% if user|is_engineer %}required{% endif %} style="padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; font-size: 12px; flex: 1;">
+          <option value="">{% if user|is_engineer %}Select Assigned Work Site{% else %}Auto-match / create site{% endif %}</option>
           {% for s in sites %}
             <option value="{{ s.id }}">{{ s.client_name }} — {{ s.name }}</option>
           {% endfor %}
@@ -129,7 +136,10 @@
           </div>
           <div class="flex-row" style="gap: 6px;">
             <a href="{% url 'billing:work_site_detail' site.id %}" class="btn btn-primary btn-xs">Open Site</a>
-            <a href="{% url 'billing:site_quotation_create' site.id %}" class="btn btn-xs">+ Quote ({{ site.quotations.count }})</a>
+            {% if not user|is_engineer %}
+              <a href="{% url 'billing:site_quotation_create' site.id %}" class="btn btn-xs">+ Quote ({{ site.quotations.count }})</a>
+            {% endif %}
+            <a href="{% url 'billing:site_supply_bill_create' site.id %}" class="btn btn-xs">+ Supply ({{ site.supply_bills.count }})</a>
             <a href="{% url 'billing:site_bill_create' site.id %}" class="btn btn-accent btn-xs">+ R.A. Bill</a>
           </div>
         </div>

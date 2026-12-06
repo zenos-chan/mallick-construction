@@ -1,18 +1,19 @@
 {% extends "billing/base.html" %}
+{% load billing_extras %}
 
 {% block title %}Team Users — Mallick Construction{% endblock %}
 
 {% block content %}
 <div class="flex-row justify-between" style="margin-bottom: 18px;">
   <div>
-    <h1 style="margin: 0; font-size: 21px;">Authorized Users</h1>
-    <p class="text-muted" style="margin: 3px 0 0;">Manage who can sign in and manage Mallick Construction bills</p>
+    <h1 style="margin: 0; font-size: 21px;">Authorized Users &amp; Engineer Site Access</h1>
+    <p class="text-muted" style="margin: 3px 0 0;">Manage team accounts and assign specific Work Sites to Engineer logins</p>
   </div>
   <a href="{% url 'billing:dashboard' %}" class="btn btn-sm">Back to Work Sites</a>
 </div>
 
 <div class="form-grid" style="align-items: start;">
-  <div class="card">
+  <div class="card" style="grid-column: span 2;">
     <div class="card-header">
       <h2 class="card-title">Existing Accounts ({{ users|length }})</h2>
     </div>
@@ -22,15 +23,37 @@
           <tr>
             <th>Username</th>
             <th>Role</th>
+            <th>Work Site Access</th>
             <th>Status</th>
-            <th>Action</th>
+            <th>Actions</th>
           </tr>
         </thead>
         <tbody>
           {% for u in users %}
             <tr>
               <td class="fw-bold">{{ u.username }}{% if u.id == request.user.id %} <span class="pill">You</span>{% endif %}</td>
-              <td class="text-center">{% if u.is_staff %}Admin / Staff{% else %}Billing User{% endif %}</td>
+              <td class="text-center">
+                {% if u.is_staff %}
+                  <span class="pill pill-link">Admin / Staff</span>
+                {% elif u|is_engineer %}
+                  <span class="pill pill-steel">Engineer</span>
+                {% else %}
+                  <span class="pill">Billing User</span>
+                {% endif %}
+              </td>
+              <td>
+                {% if u.is_staff or not u|is_engineer %}
+                  <span class="text-muted" style="font-size: 12px;">All Work Sites</span>
+                {% else %}
+                  <div class="flex-row" style="gap: 4px; flex-wrap: wrap;">
+                    {% for s in u.access_profile.assigned_sites.all %}
+                      <span class="pill">{{ s.name }}</span>
+                    {% empty %}
+                      <span class="text-danger" style="font-size: 12px; font-weight: 600;">No sites assigned</span>
+                    {% endfor %}
+                  </div>
+                {% endif %}
+              </td>
               <td class="text-center">
                 {% if u.is_active %}
                   <span class="status-badge COMPLETED">Active</span>
@@ -38,17 +61,47 @@
                   <span class="status-badge ON_HOLD">Disabled</span>
                 {% endif %}
               </td>
-              <td class="text-center">
-                {% if u.id != request.user.id %}
-                  <form method="post" action="{% url 'billing:user_toggle_active' u.id %}" style="margin: 0;">
-                    {% csrf_token %}
-                    <button type="submit" class="btn btn-xs {% if u.is_active %}btn-danger{% else %}btn-success{% endif %}">
-                      {% if u.is_active %}Disable{% else %}Enable{% endif %}
-                    </button>
-                  </form>
-                {% else %}
-                  <span class="text-muted" style="font-size: 11px;">Current session</span>
-                {% endif %}
+              <td>
+                <div class="flex-row" style="gap: 6px; justify-content: center;">
+                  {% if u.id != request.user.id %}
+                    <details>
+                      <summary class="btn btn-xs" style="list-style: none;">Assign Sites / Role</summary>
+                      <form method="post" action="{% url 'billing:user_update_access' u.id %}" style="margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-alt); text-align: left; min-width: 240px;">
+                        {% csrf_token %}
+                        <div class="form-group" style="margin-bottom: 8px;">
+                          <label>Role</label>
+                          <select name="role" class="js-user-role-select">
+                            <option value="BILLING" {% if not u.is_staff and not u|is_engineer %}selected{% endif %}>Billing User (All Sites)</option>
+                            <option value="ENGINEER" {% if u|is_engineer %}selected{% endif %}>Engineer (Assigned Sites Only)</option>
+                            <option value="ADMIN" {% if u.is_staff %}selected{% endif %}>Admin / Staff</option>
+                          </select>
+                        </div>
+                        <div class="js-site-checkboxes" style="margin-bottom: 10px; {% if not u|is_engineer %}display: none;{% endif %}">
+                          <div style="font-size: 11px; font-weight: 700; color: var(--text-muted); margin-bottom: 4px;">Assigned Work Sites:</div>
+                          <div style="max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;">
+                            {% for site in sites %}
+                              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
+                                <input type="checkbox" name="assigned_sites" value="{{ site.id }}" {% if site.id in u.assigned_site_ids %}checked{% endif %}>
+                                <span>{{ site.name }} ({{ site.client_name }})</span>
+                              </label>
+                            {% empty %}
+                              <span class="text-muted" style="font-size: 12px;">No work sites created yet.</span>
+                            {% endfor %}
+                          </div>
+                        </div>
+                        <button type="submit" class="btn btn-primary btn-xs">Save Access</button>
+                      </form>
+                    </details>
+                    <form method="post" action="{% url 'billing:user_toggle_active' u.id %}" style="margin: 0;">
+                      {% csrf_token %}
+                      <button type="submit" class="btn btn-xs {% if u.is_active %}btn-danger{% else %}btn-success{% endif %}">
+                        {% if u.is_active %}Disable{% else %}Enable{% endif %}
+                      </button>
+                    </form>
+                  {% else %}
+                    <span class="text-muted" style="font-size: 11px;">Current session</span>
+                  {% endif %}
+                </div>
               </td>
             </tr>
           {% endfor %}
@@ -62,7 +115,7 @@
       <h2 class="card-title">+ Add Team User</h2>
     </div>
     <div class="card-body">
-      <form method="post">
+      <form method="post" id="add-team-user-form">
         {% csrf_token %}
         {% for field in form %}
           <div class="form-group" style="margin-bottom: 12px;">
@@ -72,12 +125,47 @@
             {% if field.errors %}<small class="text-danger">{{ field.errors|join:", " }}</small>{% endif %}
           </div>
         {% endfor %}
-        <label style="display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 13px;">
-          <input type="checkbox" name="is_staff"> Grant Admin / User-management access
-        </label>
+        <div class="form-group" style="margin-bottom: 12px;">
+          <label for="id_new_user_role">Account Role</label>
+          <select name="role" id="id_new_user_role" class="js-user-role-select">
+            <option value="BILLING">Billing User (All Work Sites)</option>
+            <option value="ENGINEER">Engineer (Assigned Work Sites Only)</option>
+            <option value="ADMIN">Admin / Staff (Full Access)</option>
+          </select>
+        </div>
+        <div class="js-site-checkboxes" style="margin-bottom: 16px; display: none; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-alt);">
+          <div style="font-size: 12px; font-weight: 700; color: var(--navy); margin-bottom: 6px;">Assign Work Sites to Engineer:</div>
+          <div style="max-height: 160px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px;">
+            {% for site in sites %}
+              <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer;">
+                <input type="checkbox" name="assigned_sites" value="{{ site.id }}">
+                <span>{{ site.name }} — {{ site.client_name }}</span>
+              </label>
+            {% empty %}
+              <span class="text-muted" style="font-size: 12px;">No work sites yet. Create a Work Site first to assign it.</span>
+            {% endfor %}
+          </div>
+        </div>
         <button type="submit" class="btn btn-accent">Create User</button>
       </form>
     </div>
   </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  document.addEventListener('change', (e) => {
+    const sel = e.target;
+    if (!sel.matches('.js-user-role-select')) return;
+    const form = sel.closest('form');
+    if (!form) return;
+    const box = form.querySelector('.js-site-checkboxes');
+    if (box) {
+      box.style.display = sel.value === 'ENGINEER' ? '' : 'none';
+    }
+  });
+})();
+</script>
 {% endblock %}

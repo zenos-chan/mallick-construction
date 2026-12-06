@@ -229,6 +229,7 @@
     .center { text-align: center; }
     .bold { font-weight: 700; }
     .total-bg { background: #f8fafc; font-weight: 700; }
+    .subhead-bg { background: #eef2ff; font-weight: 700; }
     .grand-bg { background: #e2e8f0; font-weight: 800; }
     .orient-note {
       font-size: 11px;
@@ -442,6 +443,13 @@
           <td colspan="8">{{ sec.title }}</td>
         </tr>
         {% for row in sec.rows.all %}
+        {% if row.is_header %}
+        <tr class="subhead-bg">
+          <td class="center bold">{{ row.serial_no|default:"" }}</td>
+          <td colspan="7" class="bold">{{ row.particulars }}</td>
+          <td>{{ row.remark }}</td>
+        </tr>
+        {% else %}
         <tr>
           <td class="center">{{ row.serial_no|default:"" }}</td>
           <td class="{% if forloop.first %}bold{% endif %}">{{ row.particulars }}</td>
@@ -453,6 +461,7 @@
           <td class="num {% if row.quantity < 0 %}neg{% endif %}">{{ row.quantity|inr }}</td>
           <td>{{ row.remark }}</td>
         </tr>
+        {% endif %}
         {% endfor %}
         <tr class="total-bg">
           <td colspan="7" class="num">Total ({{ sec.title }})</td>
@@ -515,6 +524,12 @@
           <td colspan="15">{{ sec.title }}</td>
         </tr>
         {% for row in sec.rows.all %}
+          {% if row.is_header %}
+          <tr class="subhead-bg">
+            <td class="center bold">{{ row.serial_no }}</td>
+            <td colspan="15" class="bold">{{ row.description }}</td>
+          </tr>
+          {% else %}
           {% with rw=row.weights_by_dia %}
           <tr>
             <td class="center">{{ row.serial_no }}</td>
@@ -532,6 +547,7 @@
             {% endfor %}
           </tr>
           {% endwith %}
+          {% endif %}
         {% endfor %}
         <tr class="total-bg">
           <td colspan="8" class="num">Total ({{ sec.title }}) — Weight: {{ sec.total_weight|inr }} kg</td>

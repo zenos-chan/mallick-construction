@@ -1,7 +1,7 @@
 {% extends "billing/base.html" %}
 {% load billing_extras %}
 
-{% block title %}{{ quotation.quotation_number }} • {{ quotation.client_name }} — Mallick Construction{% endblock %}
+{% block title %}{{ quotation.quotation_number }} — Mallick Construction{% endblock %}
 
 {% block content %}
 <div class="breadcrumb">
@@ -24,19 +24,15 @@
         <div class="flex-row" style="gap: 8px; margin-bottom: 4px;">
           <span class="pill">{{ quotation.quotation_number }}</span>
           <span class="pill pill-link">{{ quotation.quotation_date|date:"d-m-Y" }}</span>
-          {% if quotation.valid_until %}
-            <span class="pill">Valid till {{ quotation.valid_until|date:"d-m-Y" }}</span>
-          {% endif %}
           <span class="status-badge {% if quotation.status == 'APPROVED' %}COMPLETED{% elif quotation.status == 'SENT' %}ACTIVE{% else %}ON_HOLD{% endif %}">
             {{ quotation.get_status_display }}
           </span>
         </div>
         <h1 style="margin: 0; font-size: 20px;">
-          {{ quotation.client_name }} — {{ quotation.site_name }}
+          {{ quotation.subject }}
         </h1>
         <div class="text-muted" style="font-size: 12.5px; margin-top: 3px;">
-          <strong>Subject:</strong> {{ quotation.subject }}
-          {% if quotation.site_location %} • <strong>Location:</strong> {{ quotation.site_location }}{% endif %}
+          {{ quotation.contractor_name }} • Mob: {{ quotation.contractor_phone }}
         </div>
         {% if quotation.converted_bill %}
           <div style="margin-top: 6px; font-size: 12.5px;">
@@ -69,11 +65,6 @@
     <div class="kpi-label">Quoted Work Items</div>
     <div class="kpi-value">{{ quotation.items.count }}</div>
     <div class="kpi-sub">Per-unit rates (Ref: RATE_LIST_2026.xlsm)</div>
-  </div>
-  <div class="kpi-card">
-    <div class="kpi-label">Work Site</div>
-    <div class="kpi-value" style="font-size: 17px;">{{ quotation.site_name }}</div>
-    <div class="kpi-sub">{{ quotation.client_name }}</div>
   </div>
   <div class="kpi-card highlight">
     <div class="kpi-label">Height Escalation Rule</div>

@@ -23,6 +23,7 @@ urlpatterns = [
     path('public-site/reviews/<int:review_id>/delete/', views.client_review_delete, name='client_review_delete'),
     path('users/', views.user_list, name='user_list'),
     path('users/<int:user_id>/toggle/', views.user_toggle_active, name='user_toggle_active'),
+    path('users/<int:user_id>/access/', views.user_update_access, name='user_update_access'),
     # Database Backup & Restore
     path('backup/', views.database_backup_center, name='database_backup'),
     path('backup/download-bundle/', views.database_backup_download_bundle, name='database_backup_bundle'),
@@ -37,6 +38,7 @@ urlpatterns = [
     path('sites/<int:site_id>/delete/', views.work_site_delete, name='work_site_delete'),
     path('sites/<int:site_id>/bills/new/', views.bill_create, name='site_bill_create'),
     path('sites/<int:site_id>/quotations/new/', views.quotation_create, name='site_quotation_create'),
+    path('sites/<int:site_id>/supply-bills/new/', views.supply_bill_create, name='site_supply_bill_create'),
     # Rate List & Site Quotations
     path('rate-list/', views.rate_list_manager, name='rate_list_manager'),
     path('rate-list/sync/', views.rate_list_sync, name='rate_list_sync'),
@@ -91,4 +93,19 @@ urlpatterns = [
     path('steel-sections/<int:section_id>/rows/add/', views.steel_row_add, name='steel_row_add'),
     path('steel-rows/<int:row_id>/update/', views.steel_row_update, name='steel_row_update'),
     path('steel-rows/<int:row_id>/delete/', views.steel_row_delete, name='steel_row_delete'),
+    # Labour & Machine Supply Bills
+    path('api/next-supply-bill-number/', views.next_supply_bill_number_api, name='next_supply_bill_number_api'),
+    path('supply-bills/', views.supply_bill_list, name='supply_bill_list'),
+    path('supply-bills/new/', views.supply_bill_create, name='supply_bill_create'),
+    path('supply-bills/import-excel/', views.supply_bill_import_excel, name='supply_bill_import_excel'),
+    path('supply-bills/<int:bill_id>/', views.supply_bill_detail, name='supply_bill_detail'),
+    path('supply-bills/<int:bill_id>/edit/', views.supply_bill_edit, name='supply_bill_edit'),
+    path('supply-bills/<int:bill_id>/duplicate/', views.supply_bill_duplicate, name='supply_bill_duplicate'),
+    path('supply-bills/<int:bill_id>/delete/', views.supply_bill_delete, name='supply_bill_delete'),
+    path('supply-bills/<int:bill_id>/print/', views.supply_bill_print, name='supply_bill_print'),
+    path('supply-bills/<int:bill_id>/export-excel/', views.supply_bill_export_excel, name='supply_bill_export_excel'),
+    path('supply-bills/<int:bill_id>/update-rates/', views.supply_bill_update_rates, name='supply_bill_update_rates'),
+    path('supply-bills/<int:bill_id>/items/add/', views.supply_bill_item_add, name='supply_bill_item_add'),
+    path('supply-bill-items/<int:item_id>/update/', views.supply_bill_item_update, name='supply_bill_item_update'),
+    path('supply-bill-items/<int:item_id>/delete/', views.supply_bill_item_delete, name='supply_bill_item_delete'),
 ]

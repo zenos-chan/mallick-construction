@@ -1,4 +1,4 @@
-{% load static %}
+{% load static billing_extras %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}Mallick Construction — R.A. Billing{% endblock %}</title>
-  <link rel="stylesheet" href="{% static 'billing/styles.css' %}?v=20261128-nav">
+  <link rel="stylesheet" href="{% static 'billing/styles.css' %}?v=20261207-headerrow">
   {% block extra_head %}{% endblock %}
 </head>
 <body>
@@ -20,23 +20,29 @@
     </a>
     <nav class="nav-links" aria-label="Primary Navigation">
       {% if user.is_authenticated %}
-        {% with url_name=request.resolver_match.url_name %}
+        {% with url_name=request.resolver_match.url_name is_eng=user|is_engineer %}
         <a href="{% url 'billing:dashboard' %}" class="nav-link {% if url_name == 'dashboard' or url_name == 'work_site_detail' %}active{% endif %}">Work Sites</a>
-        <a href="{% url 'billing:individual_payments' %}" class="nav-link {% if url_name == 'individual_payments' or url_name == 'individual_payment_edit' %}active{% endif %}">Payments</a>
+        {% if not is_eng %}
+          <a href="{% url 'billing:individual_payments' %}" class="nav-link {% if url_name == 'individual_payments' or url_name == 'individual_payment_edit' %}active{% endif %}">Payments</a>
+        {% endif %}
 
         <div class="nav-dropdown">
-          <button type="button" class="nav-link nav-dropdown-toggle {% if url_name == 'all_bills' or url_name == 'bill_detail' or url_name == 'bill_edit' or url_name == 'quotation_list' or url_name == 'quotation_detail' or url_name == 'quotation_edit' or url_name == 'rate_list_manager' %}active{% endif %}" aria-expanded="false" aria-haspopup="true">
+          <button type="button" class="nav-link nav-dropdown-toggle {% if url_name == 'all_bills' or url_name == 'bill_detail' or url_name == 'bill_edit' or url_name == 'quotation_list' or url_name == 'quotation_detail' or url_name == 'quotation_edit' or url_name == 'rate_list_manager' or url_name == 'supply_bill_list' or url_name == 'supply_bill_detail' or url_name == 'supply_bill_edit' or url_name == 'supply_bill_create' or url_name == 'site_supply_bill_create' %}active{% endif %}" aria-expanded="false" aria-haspopup="true">
             <span>Billing</span>
             <svg class="nav-caret" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
           <div class="nav-dropdown-menu" role="menu">
-            <div class="nav-dropdown-label">R.A. Bills &amp; Quotes</div>
+            <div class="nav-dropdown-label">R.A. &amp; Supply Bills</div>
             <a href="{% url 'billing:all_bills' %}" class="nav-dropdown-item {% if url_name == 'all_bills' %}active{% endif %}" role="menuitem">All Bills</a>
-            <a href="{% url 'billing:quotation_list' %}" class="nav-dropdown-item {% if url_name == 'quotation_list' %}active{% endif %}" role="menuitem">Quotations</a>
-            <a href="{% url 'billing:rate_list_manager' %}" class="nav-dropdown-item {% if url_name == 'rate_list_manager' %}active{% endif %}" role="menuitem">Rate List</a>
+            <a href="{% url 'billing:supply_bill_list' %}" class="nav-dropdown-item {% if url_name == 'supply_bill_list' or url_name == 'supply_bill_detail' %}active{% endif %}" role="menuitem">Supply Bills</a>
+            {% if not is_eng %}
+              <a href="{% url 'billing:quotation_list' %}" class="nav-dropdown-item {% if url_name == 'quotation_list' %}active{% endif %}" role="menuitem">Quotations</a>
+              <a href="{% url 'billing:rate_list_manager' %}" class="nav-dropdown-item {% if url_name == 'rate_list_manager' %}active{% endif %}" role="menuitem">Rate List</a>
+            {% endif %}
           </div>
         </div>
 
+        {% if not is_eng %}
         <div class="nav-dropdown">
           <button type="button" class="nav-link nav-dropdown-toggle {% if url_name == 'public_site_manager' or url_name == 'company_settings' %}active{% endif %}" aria-expanded="false" aria-haspopup="true">
             <span>Website</span>
@@ -50,6 +56,7 @@
             <a href="{% url 'billing:public_home' %}" class="nav-dropdown-item" target="_blank" role="menuitem">View Client Site ↗</a>
           </div>
         </div>
+        {% endif %}
 
         <div class="nav-dropdown nav-dropdown--right">
           <button type="button" class="nav-link nav-dropdown-toggle nav-dropdown-toggle--accent" aria-expanded="false" aria-haspopup="true">
@@ -59,16 +66,19 @@
           <div class="nav-dropdown-menu" role="menu">
             <div class="nav-dropdown-label">Create New</div>
             <a href="{% url 'billing:bill_create' %}" class="nav-dropdown-item" role="menuitem">+ New Bill</a>
-            <a href="{% url 'billing:quotation_create' %}" class="nav-dropdown-item" role="menuitem">+ New Quotation</a>
-            <a href="{% url 'billing:work_site_create' %}" class="nav-dropdown-item" role="menuitem">+ New Work Site</a>
-            <a href="{% url 'billing:individual_payments' %}#add-payment" class="nav-dropdown-item" role="menuitem">+ New Payment</a>
+            <a href="{% url 'billing:supply_bill_create' %}" class="nav-dropdown-item" role="menuitem">+ New Supply Bill</a>
+            {% if not is_eng %}
+              <a href="{% url 'billing:quotation_create' %}" class="nav-dropdown-item" role="menuitem">+ New Quotation</a>
+              <a href="{% url 'billing:work_site_create' %}" class="nav-dropdown-item" role="menuitem">+ New Work Site</a>
+              <a href="{% url 'billing:individual_payments' %}#add-payment" class="nav-dropdown-item" role="menuitem">+ New Payment</a>
+            {% endif %}
           </div>
         </div>
 
         <div class="nav-dropdown nav-dropdown--right">
           <button type="button" class="nav-link nav-dropdown-toggle nav-dropdown-toggle--user" aria-expanded="false" aria-haspopup="true">
             <span class="nav-user-avatar">{{ user.username|slice:":1"|upper }}</span>
-            <span>{{ user.username }}</span>
+            <span>{{ user.username }}{% if is_eng %} (Engineer){% endif %}</span>
             <svg class="nav-caret" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
           <div class="nav-dropdown-menu" role="menu">
@@ -106,7 +116,7 @@
   </main>
 
   <div id="save-indicator" class="save-indicator">Saved ✓</div>
-  <script src="{% static 'billing/bill_editor.js' %}?v=20261128-autosave"></script>
+  <script src="{% static 'billing/bill_editor.js' %}?v=20261207-cleanup"></script>
   {% block extra_js %}{% endblock %}
 </body>
 </html>

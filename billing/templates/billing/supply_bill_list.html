@@ -1,0 +1,112 @@
+{% extends "billing/base.html" %}
+{% load billing_extras %}
+
+{% block title %}Supply Bills — Mallick Construction{% endblock %}
+
+{% block content %}
+<div class="flex-row justify-between" style="margin-bottom: 18px;">
+  <div>
+    <h1 style="margin: 0; font-size: 22px;">Labour &amp; Machine Supply Bills</h1>
+    <p class="text-muted" style="margin: 3px 0 0;">
+      Daily manpower (Carpenter, Mistri, Labour, Supervisor) &amp; machine supply sheets organized by Work Site
+    </p>
+  </div>
+  <div class="flex-row">
+    <a href="{% url 'billing:dashboard' %}" class="btn btn-sm">Work Sites</a>
+    <a href="{% url 'billing:supply_bill_create' %}" class="btn btn-accent">+ New Supply Bill</a>
+  </div>
+</div>
+
+<div class="card" style="margin-bottom: 18px;">
+  <div class="card-header">
+    <h2 class="card-title">Filter &amp; Import Supply Sheet (.xlsx)</h2>
+  </div>
+  <div class="card-body" style="display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: center;">
+    <form method="get" class="flex-row" style="margin: 0; gap: 8px; flex: 1;">
+      <select name="site" style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 210px;">
+        <option value="">All Work Sites</option>
+        {% for s in sites %}
+          <option value="{{ s.id }}" {% if site_filter == s.id|stringformat:"s" %}selected{% endif %}>{{ s.client_name }} — {{ s.name }}</option>
+        {% endfor %}
+      </select>
+      <input type="text" name="q" value="{{ query }}" placeholder="Search bill no., client, site..." style="padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 220px;">
+      <button type="submit" class="btn btn-sm">Filter</button>
+      {% if site_filter or query %}
+        <a href="{% url 'billing:supply_bill_list' %}" class="btn btn-sm">Reset</a>
+      {% endif %}
+    </form>
+    <form method="post" action="{% url 'billing:supply_bill_import_excel' %}" enctype="multipart/form-data" class="flex-row" style="margin: 0; gap: 8px;">
+      {% csrf_token %}
+      <input type="file" name="excel_file" accept=".xlsx" required style="font-size: 12px;">
+      <select name="work_site" {% if user|is_engineer %}required{% endif %} style="padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px;">
+        <option value="">{% if user|is_engineer %}Select Assigned Work Site{% else %}Auto-match / create site{% endif %}</option>
+        {% for s in sites %}
+          <option value="{{ s.id }}">{{ s.name }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-primary btn-xs">Import Supply .xlsx</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="table-wrap">
+    <table class="sheet-table">
+      <thead>
+        <tr>
+          <th>Supply Bill No.</th>
+          <th>Date</th>
+          <th>Work Site</th>
+          <th>Client</th>
+          <th>Entries</th>
+          <th>Manpower Shifts</th>
+          <th>Subtotal (₹)</th>
+          <th>Grand Total (₹)</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for sb in supply_bills %}
+          <tr>
+            <td class="fw-bold">
+              <a href="{% url 'billing:supply_bill_detail' sb.id %}" style="color: var(--primary); text-decoration: none;">
+                {{ sb.bill_number }}
+              </a>
+            </td>
+            <td class="text-center">{{ sb.bill_date|date:"d-m-Y" }}</td>
+            <td>
+              {% if sb.work_site %}
+                <a href="{% url 'billing:work_site_detail' sb.work_site.id %}" style="color: var(--text); text-decoration: none; font-weight: 600;">{{ sb.building_name }}</a>
+              {% else %}
+                {{ sb.building_name }}
+              {% endif %}
+            </td>
+            <td>{{ sb.client_name }}</td>
+            <td class="text-center">{{ sb.items.count }}</td>
+            <td class="text-center num">{{ sb.total_manpower|clean_num }}</td>
+            <td class="text-right num">₹ {{ sb.subtotal_amount|inr }}</td>
+            <td class="text-right num fw-bold">₹ {{ sb.grand_total|inr }}</td>
+            <td>
+              <div class="flex-row" style="gap: 5px; justify-content: center;">
+                <a href="{% url 'billing:supply_bill_detail' sb.id %}" class="btn btn-primary btn-xs">Open</a>
+                <a href="{% url 'billing:supply_bill_print' sb.id %}" class="btn btn-xs" target="_blank">Print</a>
+                <a href="{% url 'billing:supply_bill_export_excel' sb.id %}" class="btn btn-success btn-xs">.xlsx</a>
+                <form method="post" action="{% url 'billing:supply_bill_delete' sb.id %}" style="margin: 0;" onsubmit="return confirm('Delete Supply Bill {{ sb.bill_number|escapejs }}?');">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-danger btn-xs">Del</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="9" class="text-center text-muted" style="padding: 28px;">
+              No Supply Bills yet. Click <strong>+ New Supply Bill</strong> or import a supply <code>.xlsx</code> file above.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

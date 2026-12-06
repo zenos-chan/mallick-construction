@@ -25,6 +25,9 @@ from .models import (
     SiteQuotation,
     SteelRow,
     SteelSection,
+    SupplyBill,
+    SupplyBillItem,
+    UserAccessProfile,
     WorkSite,
 )
 
@@ -38,6 +41,7 @@ def _backup_models_in_dependency_order() -> list:
         User.groups.through,
         CompanyProfile,
         WorkSite,
+        UserAccessProfile,
         RateListItem,
         ShowcaseProject,
         ClientReview,
@@ -50,6 +54,8 @@ def _backup_models_in_dependency_order() -> list:
         AbstractItem,
         SiteQuotation,
         QuotationItem,
+        SupplyBill,
+        SupplyBillItem,
         IndividualPayment,
     ]
 
@@ -163,6 +169,8 @@ def build_backup_zip_bundle() -> tuple[bytes, dict]:
         'steel_rows': SteelRow.objects.count(),
         'site_quotations': SiteQuotation.objects.count(),
         'quotation_items': QuotationItem.objects.count(),
+        'supply_bills': SupplyBill.objects.count(),
+        'supply_bill_items': SupplyBillItem.objects.count(),
         'rate_list_items': RateListItem.objects.count(),
         'individual_payments': IndividualPayment.objects.count(),
         'showcase_projects': ShowcaseProject.objects.count(),
