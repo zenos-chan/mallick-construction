@@ -688,6 +688,8 @@ table.sheet-table tr.steel-row.is-header-row [data-field="cutting_length"] {
 .breadcrumb a { color: var(--primary); text-decoration: none; font-weight: 600; }
 .breadcrumb a:hover { text-decoration: underline; }
 
+.supply-cat-hidden { display: none !important; }
+
 @media print {
   .no-print, .topbar, .save-indicator { display: none !important; }
   body { background: #fff; }

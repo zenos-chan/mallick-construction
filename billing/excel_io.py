@@ -29,6 +29,7 @@ THIN_SIDE = Side(style='thin', color='000000')
 MEDIUM_SIDE = Side(style='medium', color='000000')
 CELL_BORDER = Border(left=THIN_SIDE, right=THIN_SIDE, top=THIN_SIDE, bottom=THIN_SIDE)
 HEADER_FILL = PatternFill(start_color='EEF2F7', end_color='EEF2F7', fill_type='solid')
+SUBHEAD_FILL = PatternFill(start_color='EFF6FF', end_color='EFF6FF', fill_type='solid')
 TOTAL_FILL = PatternFill(start_color='F8FAFC', end_color='F8FAFC', fill_type='solid')
 GRAND_FILL = PatternFill(start_color='E2E8F0', end_color='E2E8F0', fill_type='solid')
 
@@ -165,30 +166,37 @@ def _populate_measurement_sheet(ws, bill: Bill, paper_size: str = 'a4') -> dict[
 
     sections = list(bill.measurement_sections.prefetch_related('rows').all())
     for sec in sections:
+        # Section heading row (always shown with section serial_no and title)
+        ws.cell(r, 1, sec.serial_no).alignment = Alignment(horizontal='center')
+        ws.cell(r, 2, sec.title)
+        for c in range(1, 10):
+            ws.cell(r, c).font = _font(11, bold=True)
+            ws.cell(r, c).fill = TOTAL_FILL
+            ws.cell(r, c).border = CELL_BORDER
+        r += 1
+
         rows = list(sec.rows.all())
         if not rows:
-            ws.cell(r, 1, sec.serial_no).font = _font(11)
-            ws.cell(r, 2, sec.title).font = _font(11, bold=True)
-            ws.cell(r, 8, 0).font = _font(11)
-            _apply_border_range(ws, 1, r, 9, r)
+            for c in range(1, 10):
+                ws.cell(r, c).border = CELL_BORDER
             start_r = end_r = r
             r += 1
         else:
             start_r = r
-            for idx, mrow in enumerate(rows):
+            for mrow in rows:
                 if mrow.is_header:
                     ws.cell(r, 1, mrow.serial_no).alignment = Alignment(horizontal='center')
                     ws.cell(r, 2, mrow.particulars)
                     ws.cell(r, 9, mrow.remark)
                     for c in range(1, 10):
                         ws.cell(r, c).font = _font(10, bold=True)
-                        ws.cell(r, c).fill = TOTAL_FILL
+                        ws.cell(r, c).fill = SUBHEAD_FILL
                         ws.cell(r, c).border = CELL_BORDER
                     r += 1
                     continue
 
-                ws.cell(r, 1, mrow.serial_no or (sec.serial_no if idx == 0 else '')).alignment = Alignment(horizontal='center')
-                ws.cell(r, 2, mrow.particulars).font = _font(10, bold=(idx == 0))
+                ws.cell(r, 1, mrow.serial_no).alignment = Alignment(horizontal='center')
+                ws.cell(r, 2, mrow.particulars)
                 if mrow.nos_1 is not None:
                     c3 = ws.cell(r, 3, float(mrow.nos_1))
                     c3.alignment = Alignment(horizontal='center')
@@ -217,7 +225,7 @@ def _populate_measurement_sheet(ws, bill: Bill, paper_size: str = 'a4') -> dict[
                 qcell.alignment = Alignment(horizontal='right')
                 ws.cell(r, 9, mrow.remark)
                 for c in range(1, 10):
-                    ws.cell(r, c).font = _font(10, bold=(idx == 0 and c == 2))
+                    ws.cell(r, c).font = _font(10)
                     ws.cell(r, c).border = CELL_BORDER
                 r += 1
             end_r = r - 1
@@ -297,7 +305,7 @@ def _populate_sariya_sheet(ws, bill: Bill, paper_size: str = 'a4') -> tuple[dict
                     ws.cell(r, 2, srow.description)
                     for c in range(1, 17):
                         ws.cell(r, c).font = _font(10, bold=True)
-                        ws.cell(r, c).fill = TOTAL_FILL
+                        ws.cell(r, c).fill = SUBHEAD_FILL
                         ws.cell(r, c).border = CELL_BORDER
                     r += 1
                     continue
@@ -779,15 +787,20 @@ def import_bill_from_workbook(file_obj, work_site: WorkSite | None = None) -> Bi
                 break
 
         current_rows = []
+        current_sec_title = None
+        current_sec_serial = None
         sec_idx = 1
         for r in range(header_row + 1, ws.max_row + 1):
             col_f_text = str(ws.cell(r, 6).value or '').strip().lower()
             if col_f_text == 'total':
-                if current_rows:
-                    title = next((x['particulars'] for x in current_rows if x['particulars']), f'Section {sec_idx}')
+                if current_rows or current_sec_title:
+                    title = current_sec_title or next(
+                        (x['particulars'] for x in current_rows if x['particulars']),
+                        f'Section {sec_idx}',
+                    )
                     sec = MeasurementSection.objects.create(
                         bill=bill,
-                        serial_no=sec_idx,
+                        serial_no=current_sec_serial or sec_idx,
                         title=title,
                         order=sec_idx,
                     )
@@ -795,19 +808,45 @@ def import_bill_from_workbook(file_obj, work_site: WorkSite | None = None) -> Bi
                         MeasurementRow.objects.create(section=sec, order=row_idx, **rdata)
                     sec_idx += 1
                     current_rows = []
+                    current_sec_title = None
+                    current_sec_serial = None
                 continue
 
+            col_a_val = ws.cell(r, 1).value
             part = str(ws.cell(r, 2).value or '').strip()
             nos_1 = _to_decimal(ws.cell(r, 3).value)
             nos_2 = _to_decimal(ws.cell(r, 4).value)
             length = _to_decimal(ws.cell(r, 5).value)
             breadth = _to_decimal(ws.cell(r, 6).value)
             height = _to_decimal(ws.cell(r, 7).value)
+            qty_val = ws.cell(r, 8).value
             remark = str(ws.cell(r, 9).value or '').strip()
+            has_dims_or_qty = any(x is not None for x in (nos_1, nos_2, length, breadth, height, qty_val))
+
+            if not has_dims_or_qty and part:
+                if current_sec_title is None and not current_rows and col_a_val is not None:
+                    try:
+                        current_sec_serial = int(float(str(col_a_val).strip()))
+                    except ValueError:
+                        current_sec_serial = sec_idx
+                    current_sec_title = part
+                    continue
+                current_rows.append({
+                    'serial_no': str(col_a_val or '').strip(),
+                    'particulars': part,
+                    'nos_1': None,
+                    'nos_2': None,
+                    'length': None,
+                    'breadth': None,
+                    'height': None,
+                    'is_header': True,
+                    'remark': remark,
+                })
+                continue
 
             if any(x is not None for x in (nos_1, nos_2, length, breadth, height)) or part:
                 current_rows.append({
-                    'serial_no': str(ws.cell(r, 1).value or '').strip(),
+                    'serial_no': str(col_a_val or '').strip(),
                     'particulars': part,
                     'nos_1': nos_1 if nos_1 is not None else Decimal('1'),
                     'nos_2': nos_2,
@@ -817,9 +856,17 @@ def import_bill_from_workbook(file_obj, work_site: WorkSite | None = None) -> Bi
                     'remark': remark,
                 })
 
-        if current_rows:
-            title = next((x['particulars'] for x in current_rows if x['particulars']), f'Section {sec_idx}')
-            sec = MeasurementSection.objects.create(bill=bill, serial_no=sec_idx, title=title, order=sec_idx)
+        if current_rows or current_sec_title:
+            title = current_sec_title or next(
+                (x['particulars'] for x in current_rows if x['particulars']),
+                f'Section {sec_idx}',
+            )
+            sec = MeasurementSection.objects.create(
+                bill=bill,
+                serial_no=current_sec_serial or sec_idx,
+                title=title,
+                order=sec_idx,
+            )
             for row_idx, rdata in enumerate(current_rows, start=1):
                 MeasurementRow.objects.create(section=sec, order=row_idx, **rdata)
 
@@ -1229,49 +1276,73 @@ def export_supply_bill_to_workbook(supply_bill: SupplyBill, paper_size: str = 'a
     ws.views.sheetView[0].showGridLines = True
     _configure_page_setup(ws, ws.ORIENTATION_LANDSCAPE, paper_size=paper_size)
 
-    col_widths = {
-        'A': 6, 'B': 24, 'C': 12, 'D': 10, 'E': 9, 'F': 9, 'G': 11,
-        'H': 22, 'I': 22, 'J': 10, 'K': 10, 'L': 14,
-    }
-    for col, w in col_widths.items():
-        ws.column_dimensions[col].width = w
+    selected_cats = supply_bill.selected_categories
+    cat_widths = {'carpenter': 10, 'mistri': 9, 'labour': 9, 'supervisor': 11}
+    base_left_cols = [('S.No', 6), ('Description', 24), ('Date', 12)]
+    cat_cols_meta = []
+    for idx, cat in enumerate(selected_cats, start=4):
+        cat_cols_meta.append({
+            **cat,
+            'col_idx': idx,
+            'col_let': get_column_letter(idx),
+            'width': cat_widths.get(cat['key'], 10),
+        })
+    right_cols = [
+        ('Work Details', 22),
+        ('Machines Used', 22),
+        ('Time in', 10),
+        ('Time out', 10),
+        ('Amount (₹)', 14),
+    ]
+    all_cols = base_left_cols + [(c['label'], c['width']) for c in cat_cols_meta] + right_cols
+    total_cols = len(all_cols)
+    last_let = get_column_letter(total_cols)
+    work_col = 4 + len(cat_cols_meta)
+    mach_col = work_col + 1
+    tin_col = work_col + 2
+    tout_col = work_col + 3
+    amt_col = work_col + 4
+    amt_let = get_column_letter(amt_col)
+    tin_let = get_column_letter(tin_col)
+    tout_let = get_column_letter(tout_col)
+    left_meta_end_let = get_column_letter(max(4, amt_col - 3))
+    right_meta_start_let = get_column_letter(min(total_cols, amt_col - 2))
 
-    ws.merge_cells('A2:L2')
+    for idx, (_, w) in enumerate(all_cols, start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = w
+
+    ws.merge_cells(f'A2:{last_let}2')
     ws['A2'] = supply_bill.contractor_name.upper()
     ws['A2'].font = _font(14, bold=True)
     ws['A2'].alignment = Alignment(horizontal='center', vertical='center')
     ws.row_dimensions[2].height = 22
 
-    ws.merge_cells('A3:L3')
+    ws.merge_cells(f'A3:{last_let}3')
     ws['A3'] = f'{supply_bill.contractor_address} | Mob: {supply_bill.contractor_phone}'
     ws['A3'].font = _font(9)
     ws['A3'].alignment = Alignment(horizontal='center', vertical='center')
 
-    ws.merge_cells('A4:L4')
+    ws.merge_cells(f'A4:{last_let}4')
     ws['A4'] = f'LABOUR & MACHINE SUPPLY BILL — {supply_bill.bill_number}'
     ws['A4'].font = _font(11, bold=True)
     ws['A4'].alignment = Alignment(horizontal='center', vertical='center')
 
-    ws.merge_cells('A5:G5')
+    ws.merge_cells(f'A5:{left_meta_end_let}5')
     ws['A5'] = f'Company: {supply_bill.client_name} | Site: {supply_bill.building_name}'
     ws['A5'].font = _font(10, bold=True)
-    ws.merge_cells('H5:L5')
+    ws.merge_cells(f'{right_meta_start_let}5:{last_let}5')
     period_str = ''
     if supply_bill.period_from or supply_bill.period_to:
         p_from = supply_bill.period_from.strftime('%d-%m-%Y') if supply_bill.period_from else '-'
         p_to = supply_bill.period_to.strftime('%d-%m-%Y') if supply_bill.period_to else '-'
         period_str = f' | Period: {p_from} to {p_to}'
-    ws['H5'] = f'Bill Date: {supply_bill.bill_date.strftime("%d-%m-%Y")}{period_str}'
-    ws['H5'].font = _font(10, bold=True)
-    ws['H5'].alignment = Alignment(horizontal='right', vertical='center')
+    ws[f'{right_meta_start_let}5'] = f'Bill Date: {supply_bill.bill_date.strftime("%d-%m-%Y")}{period_str}'
+    ws[f'{right_meta_start_let}5'].font = _font(10, bold=True)
+    ws[f'{right_meta_start_let}5'].alignment = Alignment(horizontal='right', vertical='center')
 
-    headers = [
-        'S.No', 'Description', 'Date', 'Carpenter', 'Mistri', 'Labour', 'Supervisor',
-        'Work Details', 'Machines Used', 'Time in', 'Time out', 'Amount (₹)',
-    ]
     header_row = 7
     ws.row_dimensions[header_row].height = 24
-    for idx, label in enumerate(headers, start=1):
+    for idx, (label, _) in enumerate(all_cols, start=1):
         cell = ws.cell(header_row, idx, label)
         cell.font = _font(10, bold=True)
         cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
@@ -1282,11 +1353,6 @@ def export_supply_bill_to_workbook(supply_bill: SupplyBill, paper_size: str = 'a
     r = header_row + 1
     start_r = r
 
-    c_rate = float(supply_bill.carpenter_rate or 0)
-    m_rate = float(supply_bill.mistri_rate or 0)
-    l_rate = float(supply_bill.labour_rate or 0)
-    s_rate = float(supply_bill.supervisor_rate or 0)
-
     for idx, item in enumerate(items, start=1):
         ws.cell(r, 1, idx).alignment = Alignment(horizontal='center')
         ws.cell(r, 2, item.description)
@@ -1295,36 +1361,41 @@ def export_supply_bill_to_workbook(supply_bill: SupplyBill, paper_size: str = 'a
             dcell.number_format = 'DD-MM-YYYY'
         dcell.alignment = Alignment(horizontal='center')
 
-        for col_i, val in ((4, item.carpenter), (5, item.mistri), (6, item.labour), (7, item.supervisor)):
-            ncell = ws.cell(r, col_i, float(val or 0) if val else None)
+        item_vals = item.category_values
+        for cm in cat_cols_meta:
+            val = item_vals.get(cm['key'])
+            ncell = ws.cell(r, cm['col_idx'], float(val or 0) if val else None)
             ncell.number_format = FMT_NOS
             ncell.alignment = Alignment(horizontal='center')
 
-        ws.cell(r, 8, item.work_details)
-        ws.cell(r, 9, item.machines_used)
+        ws.cell(r, work_col, item.work_details)
+        ws.cell(r, mach_col, item.machines_used)
 
-        tin = ws.cell(r, 10, item.time_in)
+        tin = ws.cell(r, tin_col, item.time_in)
         if item.time_in:
             tin.number_format = 'h:mm'
         tin.alignment = Alignment(horizontal='center')
 
-        tout = ws.cell(r, 11, item.time_out)
+        tout = ws.cell(r, tout_col, item.time_out)
         if item.time_out:
             tout.number_format = 'h:mm'
         tout.alignment = Alignment(horizontal='center')
 
-        amt_formula = f'=D{r}*{c_rate}+E{r}*{m_rate}+F{r}*{l_rate}+G{r}*{s_rate}'
-        acell = ws.cell(r, 12, amt_formula)
+        if cat_cols_meta:
+            amt_formula = '=' + '+'.join(f"{cm['col_let']}{r}*{float(cm['rate'])}" for cm in cat_cols_meta)
+        else:
+            amt_formula = 0
+        acell = ws.cell(r, amt_col, amt_formula)
         acell.number_format = FMT_INR
         acell.alignment = Alignment(horizontal='right')
 
-        for c in range(1, 13):
+        for c in range(1, total_cols + 1):
             ws.cell(r, c).font = _font(10)
             ws.cell(r, c).border = CELL_BORDER
         r += 1
 
     if not items:
-        for c in range(1, 13):
+        for c in range(1, total_cols + 1):
             ws.cell(r, c).border = CELL_BORDER
         end_r = r
         r += 1
@@ -1335,19 +1406,19 @@ def export_supply_bill_to_workbook(supply_bill: SupplyBill, paper_size: str = 'a
     ws.merge_cells(f'A{r}:C{r}')
     ws.cell(r, 1, 'Total Shifts / Amount').font = _font(10, bold=True)
     ws.cell(r, 1).alignment = Alignment(horizontal='center')
-    for col_i in (4, 5, 6, 7):
-        col_let = get_column_letter(col_i)
-        cell = ws.cell(r, col_i, f'=SUM({col_let}{start_r}:{col_let}{end_r})')
+    for cm in cat_cols_meta:
+        col_let = cm['col_let']
+        cell = ws.cell(r, cm['col_idx'], f'=SUM({col_let}{start_r}:{col_let}{end_r})')
         cell.font = _font(10, bold=True)
         cell.number_format = FMT_NOS
         cell.alignment = Alignment(horizontal='center')
 
     sub_row = r
-    sub_cell = ws.cell(r, 12, f'=SUM(L{start_r}:L{end_r})')
+    sub_cell = ws.cell(r, amt_col, f'=SUM({amt_let}{start_r}:{amt_let}{end_r})')
     sub_cell.font = _font(10, bold=True)
     sub_cell.number_format = FMT_INR
     sub_cell.alignment = Alignment(horizontal='right')
-    for c in range(1, 13):
+    for c in range(1, total_cols + 1):
         ws.cell(r, c).border = CELL_BORDER
         ws.cell(r, c).fill = TOTAL_FILL
 
@@ -1356,83 +1427,83 @@ def export_supply_bill_to_workbook(supply_bill: SupplyBill, paper_size: str = 'a
     ws.merge_cells(f'A{r}:C{r}')
     ws.cell(r, 1, 'Shift Rate (₹)').font = _font(9, bold=True)
     ws.cell(r, 1).alignment = Alignment(horizontal='center')
-    for col_i, r_val in ((4, c_rate), (5, m_rate), (6, l_rate), (7, s_rate)):
-        rcell = ws.cell(r, col_i, r_val)
+    for cm in cat_cols_meta:
+        rcell = ws.cell(r, cm['col_idx'], float(cm['rate']))
         rcell.font = _font(9, bold=True)
         rcell.number_format = FMT_INR
         rcell.alignment = Alignment(horizontal='center')
-    for c in range(1, 13):
+    for c in range(1, total_cols + 1):
         ws.cell(r, c).border = CELL_BORDER
 
     if supply_bill.include_gst:
         r += 1
-        ws.merge_cells(f'J{r}:K{r}')
-        ws.cell(r, 10, f'S GST {supply_bill.sgst_rate:g}%').font = _font(10)
-        ws.cell(r, 10).alignment = Alignment(horizontal='right')
-        scell = ws.cell(r, 12, f'=L{sub_row}*{float(supply_bill.sgst_rate)}%')
+        ws.merge_cells(f'{tin_let}{r}:{tout_let}{r}')
+        ws.cell(r, tin_col, f'S GST {supply_bill.sgst_rate:g}%').font = _font(10)
+        ws.cell(r, tin_col).alignment = Alignment(horizontal='right')
+        scell = ws.cell(r, amt_col, f'={amt_let}{sub_row}*{float(supply_bill.sgst_rate)}%')
         scell.number_format = FMT_INR
         scell.alignment = Alignment(horizontal='right')
-        for c in range(10, 13):
+        for c in range(tin_col, amt_col + 1):
             ws.cell(r, c).border = CELL_BORDER
 
         r += 1
         cgst_row = r
-        ws.merge_cells(f'J{r}:K{r}')
-        ws.cell(r, 10, f'C GST {supply_bill.cgst_rate:g}%').font = _font(10)
-        ws.cell(r, 10).alignment = Alignment(horizontal='right')
-        ccell = ws.cell(r, 12, f'=L{sub_row}*{float(supply_bill.cgst_rate)}%')
+        ws.merge_cells(f'{tin_let}{r}:{tout_let}{r}')
+        ws.cell(r, tin_col, f'C GST {supply_bill.cgst_rate:g}%').font = _font(10)
+        ws.cell(r, tin_col).alignment = Alignment(horizontal='right')
+        ccell = ws.cell(r, amt_col, f'={amt_let}{sub_row}*{float(supply_bill.cgst_rate)}%')
         ccell.number_format = FMT_INR
         ccell.alignment = Alignment(horizontal='right')
-        for c in range(10, 13):
+        for c in range(tin_col, amt_col + 1):
             ws.cell(r, c).border = CELL_BORDER
 
         r += 1
         grand_row = r
-        ws.merge_cells(f'J{r}:K{r}')
-        ws.cell(r, 10, 'Grand Total').font = _font(10, bold=True)
-        ws.cell(r, 10).alignment = Alignment(horizontal='right')
-        gcell = ws.cell(r, 12, f'=SUM(L{sub_row}:L{cgst_row})')
+        ws.merge_cells(f'{tin_let}{r}:{tout_let}{r}')
+        ws.cell(r, tin_col, 'Grand Total').font = _font(10, bold=True)
+        ws.cell(r, tin_col).alignment = Alignment(horizontal='right')
+        gcell = ws.cell(r, amt_col, f'=SUM({amt_let}{sub_row}:{amt_let}{cgst_row})')
         gcell.font = _font(10, bold=True)
         gcell.number_format = FMT_INR
         gcell.alignment = Alignment(horizontal='right')
-        for c in range(10, 13):
+        for c in range(tin_col, amt_col + 1):
             ws.cell(r, c).border = CELL_BORDER
             ws.cell(r, c).fill = GRAND_FILL
     else:
         r += 1
         grand_row = r
-        ws.merge_cells(f'J{r}:K{r}')
-        ws.cell(r, 10, 'Grand Total').font = _font(10, bold=True)
-        ws.cell(r, 10).alignment = Alignment(horizontal='right')
-        gcell = ws.cell(r, 12, f'=L{sub_row}')
+        ws.merge_cells(f'{tin_let}{r}:{tout_let}{r}')
+        ws.cell(r, tin_col, 'Grand Total').font = _font(10, bold=True)
+        ws.cell(r, tin_col).alignment = Alignment(horizontal='right')
+        gcell = ws.cell(r, amt_col, f'={amt_let}{sub_row}')
         gcell.font = _font(10, bold=True)
         gcell.number_format = FMT_INR
         gcell.alignment = Alignment(horizontal='right')
-        for c in range(10, 13):
+        for c in range(tin_col, amt_col + 1):
             ws.cell(r, c).border = CELL_BORDER
             ws.cell(r, c).fill = GRAND_FILL
 
     if supply_bill.apply_tds:
         r += 1
         tds_row = r
-        ws.merge_cells(f'J{r}:K{r}')
-        ws.cell(r, 10, 'Less: TDS 1%').font = _font(10)
-        ws.cell(r, 10).alignment = Alignment(horizontal='right')
-        tcell = ws.cell(r, 12, f'=L{sub_row}*1%')
+        ws.merge_cells(f'{tin_let}{r}:{tout_let}{r}')
+        ws.cell(r, tin_col, 'Less: TDS 1%').font = _font(10)
+        ws.cell(r, tin_col).alignment = Alignment(horizontal='right')
+        tcell = ws.cell(r, amt_col, f'={amt_let}{sub_row}*1%')
         tcell.number_format = FMT_INR
         tcell.alignment = Alignment(horizontal='right')
-        for c in range(10, 13):
+        for c in range(tin_col, amt_col + 1):
             ws.cell(r, c).border = CELL_BORDER
 
         r += 1
-        ws.merge_cells(f'J{r}:K{r}')
-        ws.cell(r, 10, 'Net Payable').font = _font(10, bold=True)
-        ws.cell(r, 10).alignment = Alignment(horizontal='right')
-        ncell = ws.cell(r, 12, f'=L{grand_row}-L{tds_row}')
+        ws.merge_cells(f'{tin_let}{r}:{tout_let}{r}')
+        ws.cell(r, tin_col, 'Net Payable').font = _font(10, bold=True)
+        ws.cell(r, tin_col).alignment = Alignment(horizontal='right')
+        ncell = ws.cell(r, amt_col, f'={amt_let}{grand_row}-{amt_let}{tds_row}')
         ncell.font = _font(10, bold=True)
         ncell.number_format = FMT_INR
         ncell.alignment = Alignment(horizontal='right')
-        for c in range(10, 13):
+        for c in range(tin_col, amt_col + 1):
             ws.cell(r, c).border = CELL_BORDER
             ws.cell(r, c).fill = GRAND_FILL
 
@@ -1474,22 +1545,16 @@ def export_supply_bill_to_workbook(supply_bill: SupplyBill, paper_size: str = 'a
         c.fill = HEADER_FILL
         c.border = CELL_BORDER
 
-    categories = [
-        (1, 'Carpenter', 'Shift', f"='SUPPLY BILL'!D{sub_row}", c_rate),
-        (2, 'Mistri', 'Shift', f"='SUPPLY BILL'!E{sub_row}", m_rate),
-        (3, 'Labour', 'Shift', f"='SUPPLY BILL'!F{sub_row}", l_rate),
-        (4, 'Supervisor', 'Shift', f"='SUPPLY BILL'!G{sub_row}", s_rate),
-    ]
     ar = 8
     abs_start = ar
-    for s_no, label, unit, qty_ref, rate_val in categories:
+    for s_no, cm in enumerate(cat_cols_meta, start=1):
         ws_abs.cell(ar, 1, s_no).alignment = Alignment(horizontal='center')
-        ws_abs.cell(ar, 2, label)
-        ws_abs.cell(ar, 3, unit).alignment = Alignment(horizontal='center')
-        qcell = ws_abs.cell(ar, 4, qty_ref)
+        ws_abs.cell(ar, 2, cm['label'])
+        ws_abs.cell(ar, 3, 'Shift').alignment = Alignment(horizontal='center')
+        qcell = ws_abs.cell(ar, 4, f"='SUPPLY BILL'!{cm['col_let']}{sub_row}")
         qcell.number_format = FMT_NOS
         qcell.alignment = Alignment(horizontal='right')
-        rcell = ws_abs.cell(ar, 5, rate_val)
+        rcell = ws_abs.cell(ar, 5, float(cm['rate']))
         rcell.number_format = FMT_INR
         rcell.alignment = Alignment(horizontal='right')
         acell = ws_abs.cell(ar, 6, f'=D{ar}*E{ar}')
@@ -1500,11 +1565,18 @@ def export_supply_bill_to_workbook(supply_bill: SupplyBill, paper_size: str = 'a
             ws_abs.cell(ar, c).border = CELL_BORDER
         ar += 1
 
-    abs_end = ar - 1
+    if cat_cols_meta:
+        abs_end = ar - 1
+        abs_sub_formula = f'=SUM(F{abs_start}:F{abs_end})'
+    else:
+        for c in range(1, 7):
+            ws_abs.cell(ar, c).border = CELL_BORDER
+        ar += 1
+        abs_sub_formula = 0
     ws_abs.merge_cells(f'A{ar}:E{ar}')
     ws_abs.cell(ar, 1, 'Subtotal').font = _font(10, bold=True)
     ws_abs.cell(ar, 1).alignment = Alignment(horizontal='right')
-    asub_cell = ws_abs.cell(ar, 6, f'=SUM(F{abs_start}:F{abs_end})')
+    asub_cell = ws_abs.cell(ar, 6, abs_sub_formula)
     asub_cell.font = _font(10, bold=True)
     asub_cell.number_format = FMT_INR
     asub_cell.alignment = Alignment(horizontal='right')

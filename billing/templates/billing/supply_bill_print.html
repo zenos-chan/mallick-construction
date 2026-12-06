@@ -223,38 +223,20 @@
         <th style="width: 110px;">Rate (₹)</th>
         <th style="width: 130px;">Amount (₹)</th>
       </tr>
+      {% for cat in supply_bill.selected_categories %}
       <tr>
-        <td class="center">1</td>
-        <td class="bold">Carpenter</td>
+        <td class="center">{{ forloop.counter }}</td>
+        <td class="bold">{{ cat.label }}</td>
         <td class="center">Shift</td>
-        <td class="num bold">{{ supply_bill.total_carpenter|clean_num }}</td>
-        <td class="num">₹ {{ supply_bill.carpenter_rate|inr }}</td>
-        <td class="num bold">₹ {{ supply_bill.carpenter_amount|inr }}</td>
+        <td class="num bold">{{ cat.total|clean_num }}</td>
+        <td class="num">₹ {{ cat.rate|inr }}</td>
+        <td class="num bold">₹ {{ cat.amount|inr }}</td>
       </tr>
+      {% empty %}
       <tr>
-        <td class="center">2</td>
-        <td class="bold">Mistri</td>
-        <td class="center">Shift</td>
-        <td class="num bold">{{ supply_bill.total_mistri|clean_num }}</td>
-        <td class="num">₹ {{ supply_bill.mistri_rate|inr }}</td>
-        <td class="num bold">₹ {{ supply_bill.mistri_amount|inr }}</td>
+        <td colspan="6" class="center">No manpower categories selected for this bill.</td>
       </tr>
-      <tr>
-        <td class="center">3</td>
-        <td class="bold">Labour</td>
-        <td class="center">Shift</td>
-        <td class="num bold">{{ supply_bill.total_labour|clean_num }}</td>
-        <td class="num">₹ {{ supply_bill.labour_rate|inr }}</td>
-        <td class="num bold">₹ {{ supply_bill.labour_amount|inr }}</td>
-      </tr>
-      <tr>
-        <td class="center">4</td>
-        <td class="bold">Supervisor</td>
-        <td class="center">Shift</td>
-        <td class="num bold">{{ supply_bill.total_supervisor|clean_num }}</td>
-        <td class="num">₹ {{ supply_bill.supervisor_rate|inr }}</td>
-        <td class="num bold">₹ {{ supply_bill.supervisor_amount|inr }}</td>
-      </tr>
+      {% endfor %}
       <tr class="total-bg">
         <td colspan="3" class="num">Total Manpower Shifts</td>
         <td class="num">{{ supply_bill.total_manpower|clean_num }}</td>
@@ -334,15 +316,15 @@
       </div>
     </div>
 
+    {% with selected_cats=supply_bill.selected_categories %}
     <table>
       <tr class="total-bg">
         <th style="width: 34px;">S.No</th>
         <th>Description</th>
         <th style="width: 72px;">Date</th>
-        <th style="width: 56px;">Carpenter</th>
-        <th style="width: 48px;">Mistri</th>
-        <th style="width: 48px;">Labour</th>
-        <th style="width: 60px;">Supervisor</th>
+        {% for cat in selected_cats %}
+          <th style="width: 56px;">{{ cat.label }}</th>
+        {% endfor %}
         <th>Work Details</th>
         <th>Machines Used</th>
         <th style="width: 56px;">Time In</th>
@@ -350,39 +332,47 @@
         <th style="width: 82px;">Amount (₹)</th>
       </tr>
       {% for item in supply_bill.items.all %}
+      {% with vals=item.category_values %}
       <tr>
         <td class="center">{{ forloop.counter }}</td>
         <td>{{ item.description }}</td>
         <td class="center">{{ item.work_date|date:"d-m-Y"|default:"-" }}</td>
-        <td class="center num">{% if item.carpenter %}{{ item.carpenter|clean_num }}{% endif %}</td>
-        <td class="center num">{% if item.mistri %}{{ item.mistri|clean_num }}{% endif %}</td>
-        <td class="center num">{% if item.labour %}{{ item.labour|clean_num }}{% endif %}</td>
-        <td class="center num">{% if item.supervisor %}{{ item.supervisor|clean_num }}{% endif %}</td>
+        {% for cat in selected_cats %}
+          {% with qty=vals|get_item:cat.key %}
+            <td class="center num">{% if qty %}{{ qty|clean_num }}{% endif %}</td>
+          {% endwith %}
+        {% endfor %}
         <td>{{ item.work_details }}</td>
         <td>{{ item.machines_used }}</td>
         <td class="center">{{ item.time_in|time:"H:i"|default:"" }}</td>
         <td class="center">{{ item.time_out|time:"H:i"|default:"" }}</td>
         <td class="num">₹ {{ item.amount|inr }}</td>
       </tr>
+      {% endwith %}
       {% endfor %}
       <tr class="total-bg">
-        <td colspan="3" class="num">Total Carpenter / Mistri / Labour / Supervisor</td>
-        <td class="center num">{{ supply_bill.total_carpenter|clean_num }}</td>
-        <td class="center num">{{ supply_bill.total_mistri|clean_num }}</td>
-        <td class="center num">{{ supply_bill.total_labour|clean_num }}</td>
-        <td class="center num">{{ supply_bill.total_supervisor|clean_num }}</td>
+        <td colspan="3" class="num">
+          {% if selected_cats %}
+            Total {% for cat in selected_cats %}{% if not forloop.first %} / {% endif %}{{ cat.label }}{% endfor %}
+          {% else %}
+            Total Shifts
+          {% endif %}
+        </td>
+        {% for cat in selected_cats %}
+          <td class="center num">{{ cat.total|clean_num }}</td>
+        {% endfor %}
         <td colspan="4" class="num">Subtotal</td>
         <td class="num">₹ {{ supply_bill.subtotal_amount|inr }}</td>
       </tr>
       <tr>
         <td colspan="3" class="num"><strong>Defined Shift Rate (₹)</strong></td>
-        <td class="center num">₹ {{ supply_bill.carpenter_rate|inr }}</td>
-        <td class="center num">₹ {{ supply_bill.mistri_rate|inr }}</td>
-        <td class="center num">₹ {{ supply_bill.labour_rate|inr }}</td>
-        <td class="center num">₹ {{ supply_bill.supervisor_rate|inr }}</td>
+        {% for cat in selected_cats %}
+          <td class="center num">₹ {{ cat.rate|inr }}</td>
+        {% endfor %}
         <td colspan="5"></td>
       </tr>
     </table>
+    {% endwith %}
   </section>
   {% endif %}
 </body>

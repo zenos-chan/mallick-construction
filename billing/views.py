@@ -3110,6 +3110,11 @@ def _supply_bill_summary_dict(sb: SupplyBill) -> dict:
         'sgst_amount': f'{sb.sgst_amount:.2f}',
         'cgst_amount': f'{sb.cgst_amount:.2f}',
         'grand_total': f'{sb.grand_total:.2f}',
+        'include_carpenter': sb.include_carpenter,
+        'include_mistri': sb.include_mistri,
+        'include_labour': sb.include_labour,
+        'include_supervisor': sb.include_supervisor,
+        'active_category_count': sb.active_category_count,
         'include_gst': sb.include_gst,
         'apply_tds': sb.apply_tds,
         'tds_amount': f'{sb.tds_amount:.2f}',
@@ -3340,6 +3345,10 @@ def supply_bill_duplicate(request, bill_id):
             mistri_rate=source.mistri_rate,
             labour_rate=source.labour_rate,
             supervisor_rate=source.supervisor_rate,
+            include_carpenter=source.include_carpenter,
+            include_mistri=source.include_mistri,
+            include_labour=source.include_labour,
+            include_supervisor=source.include_supervisor,
             sgst_rate=source.sgst_rate,
             cgst_rate=source.cgst_rate,
             include_gst=source.include_gst,
@@ -3480,14 +3489,11 @@ def supply_bill_update_rates(request, bill_id):
     if blocked:
         return blocked
     data = _payload(request)
-    if 'carpenter_rate' in data:
-        sb.carpenter_rate = _dec(data.get('carpenter_rate'), Decimal('0.00'))
-    if 'mistri_rate' in data:
-        sb.mistri_rate = _dec(data.get('mistri_rate'), Decimal('0.00'))
-    if 'labour_rate' in data:
-        sb.labour_rate = _dec(data.get('labour_rate'), Decimal('0.00'))
-    if 'supervisor_rate' in data:
-        sb.supervisor_rate = _dec(data.get('supervisor_rate'), Decimal('0.00'))
+    for _, _, inc_field, rate_field in SupplyBill.MANPOWER_CATEGORIES:
+        if rate_field in data:
+            setattr(sb, rate_field, _dec(data.get(rate_field), Decimal('0.00')))
+        if inc_field in data:
+            setattr(sb, inc_field, _as_bool(data.get(inc_field)))
     if 'include_gst' in data:
         sb.include_gst = _as_bool(data.get('include_gst'))
     if 'apply_tds' in data:

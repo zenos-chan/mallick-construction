@@ -613,13 +613,77 @@
     return tr;
   }
 
+  const SUPPLY_CATEGORIES = [
+    { key: 'carpenter', label: 'Carpenter', inc: 'include_carpenter', totalKey: 'total_carpenter' },
+    { key: 'mistri', label: 'Mistri', inc: 'include_mistri', totalKey: 'total_mistri' },
+    { key: 'labour', label: 'Labour', inc: 'include_labour', totalKey: 'total_labour' },
+    { key: 'supervisor', label: 'Supervisor', inc: 'include_supervisor', totalKey: 'total_supervisor' },
+  ];
+
+  function getSupplyCategoryStates(summary) {
+    const states = {};
+    SUPPLY_CATEGORIES.forEach((cat) => {
+      if (summary && typeof summary[cat.inc] === 'boolean') {
+        states[cat.key] = summary[cat.inc];
+      } else {
+        const cb = document.querySelector(`#supply-rates-bar .js-supply-cat-toggle[data-cat-key="${cat.key}"]`);
+        states[cat.key] = cb ? cb.checked : true;
+      }
+    });
+    return states;
+  }
+
+  function syncSupplyCategoryState(states, rootEl = document) {
+    let activeCount = 0;
+    SUPPLY_CATEGORIES.forEach((cat) => {
+      const included = Boolean(states[cat.key]);
+      if (included) activeCount += 1;
+      rootEl.querySelectorAll(`[data-supply-cat="${cat.key}"]`).forEach((el) => {
+        el.classList.toggle('supply-cat-hidden', !included);
+      });
+      if (rootEl === document) {
+        const rateInput = document.querySelector(`#supply-rates-bar [data-cat-rate="${cat.key}"]`);
+        if (rateInput) rateInput.disabled = !included;
+        const absRow = document.querySelector(`[data-supply-abs-cat="${cat.key}"]`);
+        if (absRow) absRow.classList.toggle('supply-cat-hidden', !included);
+      }
+    });
+    if (rootEl === document) {
+      let sno = 0;
+      SUPPLY_CATEGORIES.forEach((cat) => {
+        const absRow = document.querySelector(`[data-supply-abs-cat="${cat.key}"]`);
+        if (!absRow) return;
+        const snoEl = absRow.querySelector('.js-abs-sno');
+        if (!absRow.classList.contains('supply-cat-hidden')) {
+          sno += 1;
+          if (snoEl) snoEl.textContent = String(sno);
+        } else if (snoEl) {
+          snoEl.textContent = '';
+        }
+      });
+      const absEmpty = document.getElementById('sup-abs-empty-row');
+      if (absEmpty) absEmpty.style.display = activeCount ? 'none' : '';
+      document.querySelectorAll('.js-sup-pre-amt-col').forEach((td) => {
+        td.colSpan = 6 + activeCount;
+      });
+      document.querySelectorAll('.js-sup-empty-col').forEach((td) => {
+        td.colSpan = 8 + activeCount;
+      });
+    }
+  }
+
   function updateSupplyBillTotals(res) {
     if (!res) return;
     const s = res.summary;
     if (s) {
+      const catStates = getSupplyCategoryStates(s);
+      syncSupplyCategoryState(catStates);
+      const breakdownParts = SUPPLY_CATEGORIES
+        .filter((cat) => catStates[cat.key])
+        .map((cat) => `${cat.label}: ${s[cat.totalKey]}`);
       const textMap = {
         'sup-kpi-manpower': s.total_manpower,
-        'sup-kpi-breakdown': `Carp: ${s.total_carpenter} • Mistri: ${s.total_mistri} • Lab: ${s.total_labour} • Sup: ${s.total_supervisor}`,
+        'sup-kpi-breakdown': breakdownParts.length ? breakdownParts.join(' • ') : 'No categories selected',
         'sup-kpi-subtotal': '₹ ' + formatINR(s.subtotal_amount),
         'sup-kpi-gst': '₹ ' + formatINR((parseFloat(s.sgst_amount) + parseFloat(s.cgst_amount)).toFixed(2)),
         'sup-kpi-grand': '₹ ' + formatINR(s.grand_total),
@@ -692,10 +756,11 @@
 
     tr.appendChild(createCellInput('description', 'cell-input', item.description || '', null, 'e.g. Pre Aeration Tank'));
     tr.appendChild(createCellInput('work_date', 'cell-input center', item.work_date || '', 'date'));
-    tr.appendChild(createCellInput('carpenter', 'cell-input num', item.carpenter ?? '0', 'number'));
-    tr.appendChild(createCellInput('mistri', 'cell-input num', item.mistri ?? '0', 'number'));
-    tr.appendChild(createCellInput('labour', 'cell-input num', item.labour ?? '0', 'number'));
-    tr.appendChild(createCellInput('supervisor', 'cell-input num', item.supervisor ?? '0', 'number'));
+    SUPPLY_CATEGORIES.forEach((cat) => {
+      const td = createCellInput(cat.key, 'cell-input num', item[cat.key] ?? '0', 'number');
+      td.setAttribute('data-supply-cat', cat.key);
+      tr.appendChild(td);
+    });
     tr.appendChild(createCellInput('work_details', 'cell-input', item.work_details || '', null, 'Work Details'));
     tr.appendChild(createCellInput('machines_used', 'cell-input', item.machines_used || '', null, 'Machines Used'));
     tr.appendChild(createCellInput('time_in', 'cell-input center', item.time_in || '', 'time'));
@@ -707,6 +772,7 @@
     tr.appendChild(amtTd);
 
     tr.appendChild(buildRowActionsCell(item.delete_url, 'js-supply-delete-form'));
+    syncSupplyCategoryState(getSupplyCategoryStates(), tr);
     return tr;
   }
 

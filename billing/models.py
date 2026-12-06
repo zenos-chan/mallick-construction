@@ -957,6 +957,11 @@ class SupplyBill(models.Model):
     labour_rate = models.DecimalField('Labour Rate (₹/shift)', max_digits=10, decimal_places=2, default=Decimal('0.00'))
     supervisor_rate = models.DecimalField('Supervisor Rate (₹/shift)', max_digits=10, decimal_places=2, default=Decimal('0.00'))
 
+    include_carpenter = models.BooleanField('Include Carpenter', default=True)
+    include_mistri = models.BooleanField('Include Mistri', default=True)
+    include_labour = models.BooleanField('Include Labour', default=True)
+    include_supervisor = models.BooleanField('Include Supervisor', default=True)
+
     sgst_rate = models.DecimalField('S GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))
     cgst_rate = models.DecimalField('C GST %', max_digits=5, decimal_places=2, default=Decimal('9.00'))
     include_gst = models.BooleanField('Include GST (SGST + CGST)', default=True)
@@ -967,6 +972,12 @@ class SupplyBill(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     TDS_RATE = Decimal('1.00')
+    MANPOWER_CATEGORIES = (
+        ('carpenter', 'Carpenter', 'include_carpenter', 'carpenter_rate'),
+        ('mistri', 'Mistri', 'include_mistri', 'mistri_rate'),
+        ('labour', 'Labour', 'include_labour', 'labour_rate'),
+        ('supervisor', 'Supervisor', 'include_supervisor', 'supervisor_rate'),
+    )
 
     class Meta:
         ordering = ['-bill_date', '-id']
@@ -1001,24 +1012,60 @@ class SupplyBill(models.Model):
         return sum((item.supervisor or Decimal('0') for item in self.items.all()), Decimal('0'))
 
     @property
+    def category_rows(self) -> list[dict]:
+        rows = []
+        sno = 0
+        for key, label, inc_field, rate_field in self.MANPOWER_CATEGORIES:
+            included = bool(getattr(self, inc_field, True))
+            if included:
+                sno += 1
+            total_qty = getattr(self, f'total_{key}')
+            rate = getattr(self, rate_field) or Decimal('0')
+            rows.append({
+                'key': key,
+                'label': label,
+                'include_field': inc_field,
+                'rate_field': rate_field,
+                'included': included,
+                'sno': sno if included else None,
+                'total': total_qty,
+                'rate': rate,
+                'amount': quantize_2(total_qty * rate) if included else Decimal('0.00'),
+            })
+        return rows
+
+    @property
+    def selected_categories(self) -> list[dict]:
+        return [c for c in self.category_rows if c['included']]
+
+    @property
+    def active_category_count(self) -> int:
+        return sum(1 for _, _, inc_field, _ in self.MANPOWER_CATEGORIES if getattr(self, inc_field, True))
+
+    @property
     def total_manpower(self) -> Decimal:
-        return self.total_carpenter + self.total_mistri + self.total_labour + self.total_supervisor
+        return sum((c['total'] for c in self.selected_categories), Decimal('0'))
+
+    def _category_amount(self, inc_field: str, total_qty: Decimal, rate: Decimal | None) -> Decimal:
+        if not getattr(self, inc_field, True):
+            return Decimal('0.00')
+        return quantize_2(total_qty * (rate or Decimal('0')))
 
     @property
     def carpenter_amount(self) -> Decimal:
-        return quantize_2(self.total_carpenter * (self.carpenter_rate or Decimal('0')))
+        return self._category_amount('include_carpenter', self.total_carpenter, self.carpenter_rate)
 
     @property
     def mistri_amount(self) -> Decimal:
-        return quantize_2(self.total_mistri * (self.mistri_rate or Decimal('0')))
+        return self._category_amount('include_mistri', self.total_mistri, self.mistri_rate)
 
     @property
     def labour_amount(self) -> Decimal:
-        return quantize_2(self.total_labour * (self.labour_rate or Decimal('0')))
+        return self._category_amount('include_labour', self.total_labour, self.labour_rate)
 
     @property
     def supervisor_amount(self) -> Decimal:
-        return quantize_2(self.total_supervisor * (self.supervisor_rate or Decimal('0')))
+        return self._category_amount('include_supervisor', self.total_supervisor, self.supervisor_rate)
 
     @property
     def subtotal_amount(self) -> Decimal:
@@ -1079,22 +1126,30 @@ class SupplyBillItem(models.Model):
         return f'{self.description or "Supply Entry"} ({self.work_date or "-"})'
 
     @property
+    def category_values(self) -> dict[str, Decimal]:
+        return {
+            key: (getattr(self, key) or Decimal('0'))
+            for key, _, _, _ in SupplyBill.MANPOWER_CATEGORIES
+        }
+
+    @property
     def total_workers(self) -> Decimal:
-        return (
-            (self.carpenter or Decimal('0'))
-            + (self.mistri or Decimal('0'))
-            + (self.labour or Decimal('0'))
-            + (self.supervisor or Decimal('0'))
+        sb = self.supply_bill
+        return sum(
+            (getattr(self, key) or Decimal('0'))
+            for key, _, inc_field, _ in SupplyBill.MANPOWER_CATEGORIES
+            if getattr(sb, inc_field, True)
         )
 
     @property
     def manpower_amount(self) -> Decimal:
         sb = self.supply_bill
         return quantize_2(
-            (self.carpenter or Decimal('0')) * (sb.carpenter_rate or Decimal('0'))
-            + (self.mistri or Decimal('0')) * (sb.mistri_rate or Decimal('0'))
-            + (self.labour or Decimal('0')) * (sb.labour_rate or Decimal('0'))
-            + (self.supervisor or Decimal('0')) * (sb.supervisor_rate or Decimal('0'))
+            sum(
+                (getattr(self, key) or Decimal('0')) * (getattr(sb, rate_field) or Decimal('0'))
+                for key, _, inc_field, rate_field in SupplyBill.MANPOWER_CATEGORIES
+                if getattr(sb, inc_field, True)
+            )
         )
 
     @property

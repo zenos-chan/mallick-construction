@@ -20,7 +20,7 @@
       <div class="form-grid">
         {% for field in form %}
           <div class="form-group" {% if field.name == 'contractor_address' or field.name == 'notes' %}style="grid-column: 1 / -1;"{% endif %}>
-            {% if field.name == 'include_gst' or field.name == 'apply_tds' %}
+            {% if field.field.widget.input_type == 'checkbox' %}
               <label for="{{ field.id_for_label }}" style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 22px; color: var(--text);">
                 {{ field }}
                 <span>{{ field.label }}</span>

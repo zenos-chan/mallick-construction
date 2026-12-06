@@ -99,15 +99,17 @@ class BillingTests(TestCase):
         ws_abs = wb['ABSTRACT']
         self.assertIn('MALLICK CONSTRUCTION', ws_abs['B2'].value)
         self.assertEqual(ws_abs['G10'].value, '=E10*F10')
-        self.assertEqual(ws_abs['E13'].value, '=ROUND(MEASUREMENT!H14, 2)')
+        self.assertEqual(ws_abs['E13'].value, '=ROUND(MEASUREMENT!H15, 2)')
         self.assertEqual(ws_abs['F10'].number_format, '"₹" #,##,##0.00')
         self.assertEqual(ws_abs['G10'].number_format, '"₹" #,##,##0.00')
         self.assertEqual(ws_abs['E10'].number_format, '#,##,##0.00')
 
         ws_meas = wb['MEASUREMENT']
-        self.assertEqual(ws_meas['H11'].value, '=PRODUCT(C11:G11)')
-        self.assertEqual(ws_meas['H14'].value, '=SUM(H11:H13)')
-        self.assertEqual(ws_meas['H11'].number_format, '#,##,##0.00;[Red]-#,##,##0.00')
+        self.assertEqual(ws_meas['A11'].value, 1)
+        self.assertEqual(ws_meas['B11'].value, 'Building C 76')
+        self.assertEqual(ws_meas['H12'].value, '=PRODUCT(C12:G12)')
+        self.assertEqual(ws_meas['H15'].value, '=SUM(H12:H14)')
+        self.assertEqual(ws_meas['H12'].number_format, '#,##,##0.00;[Red]-#,##,##0.00')
 
         ws_sar = wb['SARIYA']
         self.assertEqual(ws_sar['H7'].value, '=F7*G7')
@@ -827,10 +829,12 @@ class SiteQuotationTests(TestCase):
         self.assertEqual(upd_resp.json()['row']['quantity'], '24.00')
         self.assertEqual(upd_resp.json()['section_total'], '39.00')
 
-        # Excel export writes PRODUCT formula for Nos-only row too
+        # Excel export writes PRODUCT formula for Nos-only row too, under its section heading
         wb = export_bill_to_workbook(bill)
         ws_meas = wb['MEASUREMENT']
-        self.assertEqual(ws_meas['H11'].value, '=PRODUCT(C11:G11)')
+        self.assertEqual(ws_meas['A11'].value, 1)
+        self.assertEqual(ws_meas['B11'].value, 'Points')
+        self.assertEqual(ws_meas['H12'].value, '=PRODUCT(C12:G12)')
 
         buf = io.BytesIO()
         wb.save(buf)
@@ -1550,16 +1554,31 @@ class SiteQuotationTests(TestCase):
         self.assertContains(print_resp, 'Ground Floor')
         self.assertContains(print_resp, 'C1 to C4')
 
-        # Excel export omits formulas on header rows while keeping item formulas
+        # Excel export keeps section heading (serial_no + title) AND omits formulas on header rows while keeping item formulas
         wb = export_bill_to_workbook(bill)
         ws_meas = wb['MEASUREMENT']
-        self.assertEqual(ws_meas['B11'].value, 'Ground Floor')
-        self.assertIsNone(ws_meas['H11'].value)
-        self.assertEqual(ws_meas['H12'].value, '=PRODUCT(C12:G12)')
+        self.assertEqual(ws_meas['A11'].value, 1)
+        self.assertEqual(ws_meas['B11'].value, 'Slab')
+        self.assertEqual(ws_meas['B12'].value, 'Ground Floor')
+        self.assertIsNone(ws_meas['H12'].value)
+        self.assertEqual(ws_meas['H13'].value, '=PRODUCT(C13:G13)')
         ws_sar = wb['SARIYA']
         self.assertEqual(ws_sar['B7'].value, 'C1 to C4')
         self.assertIsNone(ws_sar['H7'].value)
         self.assertEqual(ws_sar['H8'].value, '=F8*G8')
+
+        # Re-importing the exported workbook preserves the Measurement section name, serial_no, and header row
+        buf_hdr = io.BytesIO()
+        wb.save(buf_hdr)
+        buf_hdr.seek(0)
+        reimp = import_bill_from_workbook(buf_hdr)
+        reimp_sec = reimp.measurement_sections.first()
+        self.assertEqual((reimp_sec.serial_no, reimp_sec.title), (1, 'Slab'))
+        reimp_rows = list(reimp_sec.rows.all())
+        self.assertTrue(reimp_rows[0].is_header)
+        self.assertEqual(reimp_rows[0].particulars, 'Ground Floor')
+        self.assertFalse(reimp_rows[1].is_header)
+        self.assertEqual(reimp_rows[1].quantity, Decimal('100'))
 
         # Copy/Paste measurement section & Duplicate bill preserve is_header
         self.client.post(reverse('billing:measurement_section_copy', args=[msec.id]))
@@ -1568,7 +1587,7 @@ class SiteQuotationTests(TestCase):
         self.assertTrue(pasted_sec.rows.order_by('order', 'id').first().is_header)
 
         self.client.post(reverse('billing:bill_duplicate', args=[bill.id]))
-        dup = Bill.objects.filter(client_name='Header Client').exclude(id=bill.id).get()
+        dup = Bill.objects.filter(client_name='Header Client').exclude(id__in=[bill.id, reimp.id]).get()
         self.assertTrue(dup.steel_sections.first().rows.order_by('order', 'id').first().is_header)
 
     def test_supply_bill_workflow_import_export_and_rates(self):
@@ -1685,6 +1704,10 @@ class SiteQuotationTests(TestCase):
                 'client_name': site.client_name,
                 'building_name': site.name,
                 'bill_date': '2026-10-05',
+                'include_carpenter': 'on',
+                'include_mistri': 'on',
+                'include_labour': 'on',
+                'include_supervisor': 'on',
                 'carpenter_rate': '0.00',
                 'mistri_rate': '0.00',
                 'labour_rate': '0.00',
@@ -1706,6 +1729,107 @@ class SiteQuotationTests(TestCase):
         # 6. Duplicate Supply Bill -> SUP-03 with copied items
         self.client.post(reverse('billing:supply_bill_duplicate', args=[sb.id]))
         self.assertEqual(site.supply_bills.count(), 3)
+
+    def test_supply_bill_category_checkboxes(self):
+        import datetime
+
+        site = WorkSite.objects.create(name='Cat Filter Site', site_code='CF-1', client_name='Filter Corp')
+        sb = SupplyBill.objects.create(
+            work_site=site,
+            client_name='Filter Corp',
+            building_name='Cat Filter Site',
+            bill_date=datetime.date(2026, 12, 5),
+            carpenter_rate=Decimal('900'),
+            mistri_rate=Decimal('800'),
+            labour_rate=Decimal('600'),
+            supervisor_rate=Decimal('1000'),
+            include_gst=False,
+        )
+        row = SupplyBillItem.objects.create(
+            supply_bill=sb,
+            description='Slab Work',
+            carpenter=Decimal('2'),
+            mistri=Decimal('3'),
+            labour=Decimal('4'),
+            supervisor=Decimal('1'),
+            order=1,
+        )
+        # All 4 enabled initially: 2*900 + 3*800 + 4*600 + 1*1000 = 1800+2400+2400+1000 = 7600
+        self.assertEqual(sb.total_manpower, Decimal('10'))
+        self.assertEqual(sb.subtotal_amount, Decimal('7600.00'))
+        self.assertEqual(row.amount, Decimal('7600.00'))
+
+        # Untick Carpenter & Supervisor via AJAX
+        resp = self.client.post(
+            reverse('billing:supply_bill_update_rates', args=[sb.id]),
+            data=json.dumps({'include_carpenter': False, 'include_supervisor': False}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        # Mistri (3*800=2400) + Labour (4*600=2400) = 4800.00; shifts = 3 + 4 = 7
+        self.assertFalse(data['summary']['include_carpenter'])
+        self.assertTrue(data['summary']['include_mistri'])
+        self.assertTrue(data['summary']['include_labour'])
+        self.assertFalse(data['summary']['include_supervisor'])
+        self.assertEqual(data['summary']['total_manpower'], '7.00')
+        self.assertEqual(data['summary']['subtotal_amount'], '4800.00')
+        self.assertEqual(data['item_amounts'][str(row.id)], '4800.00')
+
+        # Detail page renders checkboxes, hides deselected columns, and keeps Abstract numbered 1, 2
+        detail = self.client.get(reverse('billing:supply_bill_detail', args=[sb.id]))
+        self.assertContains(detail, 'data-rate-field="include_carpenter"')
+        self.assertContains(detail, 'data-rate-field="include_mistri"')
+        self.assertContains(detail, 'data-rate-field="include_labour"')
+        self.assertContains(detail, 'data-rate-field="include_supervisor"')
+        self.assertContains(detail, 'Mistri: 3')
+        self.assertNotContains(detail, 'Carpenter: 2')
+
+        # Print omits deselected categories in both Abstract and Supply Log
+        print_abs = self.client.get(reverse('billing:supply_bill_print', args=[sb.id]) + '?sheets=abstract')
+        self.assertContains(print_abs, 'Mistri')
+        self.assertContains(print_abs, 'Labour')
+        self.assertNotContains(print_abs, '<td class="bold">Carpenter</td>', html=True)
+        self.assertNotContains(print_abs, '<td class="bold">Supervisor</td>', html=True)
+
+        print_log = self.client.get(reverse('billing:supply_bill_print', args=[sb.id]) + '?sheets=log')
+        self.assertContains(print_log, '<th style="width: 56px;">Mistri</th>', html=True)
+        self.assertContains(print_log, '<th style="width: 56px;">Labour</th>', html=True)
+        self.assertNotContains(print_log, '>Carpenter</th>')
+        self.assertNotContains(print_log, '>Supervisor</th>')
+
+        # Excel omits deselected categories on both sheets and keeps formulas valid
+        xlsx_resp = self.client.get(reverse('billing:supply_bill_export_excel', args=[sb.id]))
+        self.assertEqual(xlsx_resp.status_code, 200)
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx_resp.content))
+        ws_abs = wb['ABSTRACT']
+        self.assertEqual([ws_abs['B8'].value, ws_abs['B9'].value], ['Mistri', 'Labour'])
+        self.assertEqual(ws_abs['B10'].value, None)
+        ws_log = wb['SUPPLY BILL']
+        log_headers = [ws_log.cell(7, c).value for c in range(1, 11)]
+        self.assertEqual(
+            log_headers,
+            ['S.No', 'Description', 'Date', 'Mistri', 'Labour', 'Work Details', 'Machines Used', 'Time in', 'Time out', 'Amount (₹)'],
+        )
+        self.assertEqual(ws_log['J8'].value, '=D8*800.0+E8*600.0')
+
+        # Duplicate preserves checkbox selections
+        self.client.post(reverse('billing:supply_bill_duplicate', args=[sb.id]))
+        dup = site.supply_bills.exclude(id=sb.id).get()
+        self.assertFalse(dup.include_carpenter)
+        self.assertTrue(dup.include_mistri)
+        self.assertTrue(dup.include_labour)
+        self.assertFalse(dup.include_supervisor)
+
+        # Re-ticking Carpenter restores it cleanly
+        resp2 = self.client.post(
+            reverse('billing:supply_bill_update_rates', args=[sb.id]),
+            data=json.dumps({'include_carpenter': True}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp2.json()['summary']['subtotal_amount'], '6600.00')
 
     def test_engineer_user_role_assigned_sites_only_and_bill_editing(self):
         User = get_user_model()
